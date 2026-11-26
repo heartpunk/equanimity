@@ -1,6 +1,12 @@
-module(name = "equanimity", version = "0.1.0")
+module(
+    name = "equanimity",
+    version = "0.1.0",
+)
+
 bazel_dep(name = "rules_python", version = "1.7.0")
 
 runtime = use_repo_rule("//:runtime.bzl", "runtime_repository")
+
 runtime(name = "equanimity_runtime")
+
 register_toolchains("@equanimity_runtime//:toolchain")

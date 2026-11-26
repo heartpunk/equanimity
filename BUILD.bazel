@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
 py_test(
     name = "smoke",
@@ -7,40 +7,50 @@ py_test(
     deps = ["@equanimity_runtime//:extras"],
 )
 
-load("@rules_python//python:defs.bzl", "py_library")
-
 py_library(
     name = "equanimity",
-    srcs = glob(["equanimity/**/*.py"], allow_empty = True),
-    deps = ["@equanimity_runtime//:extras"],
+    srcs = glob(
+        ["equanimity/**/*.py"],
+        allow_empty = True,
+    ),
     visibility = ["//visibility:public"],
+    deps = ["@equanimity_runtime//:extras"],
 )
 
 py_test(
     name = "conformance",
-    srcs = glob(["tests/*.py"], exclude = ["tests/smoke.py", "tests/test_cfgfast.py"]),
-    main = "tests/check.py",
+    srcs = glob(
+        ["tests/*.py"],
+        exclude = [
+            "tests/smoke.py",
+            "tests/test_cfgfast.py",
+        ],
+    ),
     data = glob(["tests/fixtures/**/*"]),
     imports = ["tests"],
+    main = "tests/check.py",
     deps = [":equanimity"],
 )
 
 filegroup(
     name = "checked_python",
-    srcs = glob(["**/*.py"], exclude = ["bazel-*/**"]),
+    srcs = glob(
+        ["**/*.py"],
+        exclude = ["bazel-*/**"],
+    ),
 )
 
 py_test(
     name = "typecheck",
-    legacy_create_init = False,
     srcs = ["tools/typecheck.py"],
-    main = "tools/typecheck.py",
     args = ["$(locations :checked_python)"],
     data = glob(["typing/**/*.pyi"]) + [
-        ":checked_python",
         "mypy.ini",
+        ":checked_python",
         "@equanimity_runtime//:mypy",
     ],
+    legacy_create_init = False,
+    main = "tools/typecheck.py",
     deps = ["@equanimity_runtime//:extras"],
 )
 
@@ -51,10 +61,18 @@ test_suite(
 
 py_test(
     name = "cfgfast",
-    srcs = ["tests/check.py", "tests/test_cfgfast.py", "tests/elf.py", "tests/dispatch_elf.py"],
-    main = "tests/check.py",
-    data = [":split_debug_fixture", ":cfg"] + glob(["tests/fixtures/**/*"]),
+    srcs = [
+        "tests/check.py",
+        "tests/dispatch_elf.py",
+        "tests/elf.py",
+        "tests/test_cfgfast.py",
+    ],
+    data = [
+        ":cfg",
+        ":split_debug_fixture",
+    ] + glob(["tests/fixtures/**/*"]),
     imports = ["tests"],
+    main = "tests/check.py",
     deps = [":equanimity"],
 )
 
@@ -68,8 +86,11 @@ py_binary(
 genrule(
     name = "split_debug_fixture",
     srcs = ["tests/split_debug/fixture.s"],
-    outs = ["fixture.runtime", "fixture.debug", "fixture.other"],
-    tools = ["@equanimity_runtime//:as", "@equanimity_runtime//:ld", "@equanimity_runtime//:objcopy"],
+    outs = [
+        "fixture.runtime",
+        "fixture.debug",
+        "fixture.other",
+    ],
     cmd = """
         $(location @equanimity_runtime//:as) --64 -o $(@D)/fixture.o $<
         $(location @equanimity_runtime//:ld) --build-id=sha1 -o $(@D)/fixture.full $(@D)/fixture.o
@@ -77,4 +98,9 @@ genrule(
         $(location @equanimity_runtime//:objcopy) --strip-all $(@D)/fixture.full $(location fixture.runtime)
         $(location @equanimity_runtime//:ld) --build-id=0x01234567 -o $(location fixture.other) $(@D)/fixture.o
     """,
+    tools = [
+        "@equanimity_runtime//:as",
+        "@equanimity_runtime//:ld",
+        "@equanimity_runtime//:objcopy",
+    ],
 )
