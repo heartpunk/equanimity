@@ -1,5 +1,21 @@
 {
   "nodes": {
+    "analysis-nixpkgs": {
+      "locked": {
+        "lastModified": 1792639085,
+        "narHash": "sha256-cQ0kF9ap1THu88jUtj5j589q8jsZJ13KF+E6BjOLiQw=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "e79d204daf01f8a877f7b2ce7324874ce9c84676",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "e79d204daf01f8a877f7b2ce7324874ce9c84676",
+        "type": "github"
+      }
+    },
     "ayxg": {
       "inputs": {
         "floatlib-src": "floatlib-src",
@@ -175,6 +191,7 @@
     },
     "root": {
       "inputs": {
+        "analysis-nixpkgs": "analysis-nixpkgs",
         "ayxg": "ayxg",
         "ifrl": "ifrl",
         "nixpkgs": [

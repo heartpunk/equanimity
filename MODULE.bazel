@@ -10,3 +10,35 @@ runtime = use_repo_rule("//:runtime.bzl", "runtime_repository")
 runtime(name = "equanimity_runtime")
 
 register_toolchains("@equanimity_runtime//:toolchain")
+
+stock_input = use_repo_rule("//stock:repository.bzl", "stock_input")
+
+stock_input(
+    name = "stock_lua",
+    artifact = "lua",
+)
+
+stock_input(
+    name = "stock_quickjs",
+    artifact = "quickjs",
+)
+
+stock_input(
+    name = "stock_tinycc",
+    artifact = "tinycc",
+)
+
+stock_input(
+    name = "stock_wabt",
+    artifact = "wabt",
+)
+
+stock_input(
+    name = "stock_gforth",
+    artifact = "gforth",
+)
+
+stock_input(
+    name = "stock_micropython",
+    artifact = "micropython",
+)

@@ -5,6 +5,7 @@
     extra-trusted-public-keys = [ "ifrl.cachix.org-1:CUs05oz05D/PBvVUZickmMvIrjHPI88Y83+kAG7e8qE=" ];
   };
   inputs = {
+    analysis-nixpkgs.url = "github:NixOS/nixpkgs/e79d204daf01f8a877f7b2ce7324874ce9c84676";
     ifrl.url = "github:heartpunk/ifrl/828fb149432916f8830e6e2b45d06691ae16ceea";
     ayxg = {
       url = "github:heartpunk/ayxg/ac79cf22a6812507d4f9b5da893238e6815e9dca";
@@ -12,7 +13,8 @@
     };
     nixpkgs.follows = "ifrl/nixpkgs";
   };
-  outputs = { nixpkgs, ifrl, ayxg, ... }: {
+  outputs = { self, nixpkgs, analysis-nixpkgs, ifrl, ayxg, ... }: {
+    analysisInputs.x86_64-linux = import ./stock/inputs.nix analysis-nixpkgs.legacyPackages.x86_64-linux;
     devShells = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-darwin" ] (system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
@@ -30,6 +32,11 @@
         };
       in {
         default = baseShell;
+      } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+        stock = baseShell.overrideAttrs (_: {
+          # Evaluate the selectors without realizing packages when entering the shell.
+          EQUANIMITY_STOCK_INPUTS = builtins.unsafeDiscardStringContext (builtins.toJSON self.analysisInputs.x86_64-linux);
+        });
       } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         debuginfod = baseShell.overrideAttrs (_: {
           EQUANIMITY_LIBDEBUGINFOD = "${pkgs.elfutils.out}/lib/libdebuginfod.so.1";
