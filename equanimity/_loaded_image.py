@@ -1,5 +1,7 @@
 """Explicit CLE image loading and separate relocated initial-memory data."""
 from __future__ import annotations
+from collections.abc import Iterable
+from typing import Protocol, cast
 import hashlib
 import json
 from pathlib import Path
@@ -40,12 +42,22 @@ def relocation_write_size(reloc: Relocation) -> int:
     raise ValueError(f'unsupported relocation write extent: {type(reloc).__name__}')
 
 
+class _ElfNote(Protocol):
+    n_name: str
+    n_type: str
+    n_descdata: bytes
+
+
+class _NoteRegion(Protocol):
+    def iter_notes(self) -> Iterable[_ElfNote]: ...
+
+
 def _build_id(path: Path) -> str | None:
     with path.open("rb") as stream:
         elf = ELFFile(stream)
         for region in (*elf.iter_sections(), *elf.iter_segments()):
             if isinstance(region, (NoteSection, NoteSegment)):
-                for note in region.iter_notes():
+                for note in cast(_NoteRegion, region).iter_notes():
                     if note.n_name == "GNU" and note.n_type == "NT_GNU_BUILD_ID":
                         return bytes(note.n_descdata).hex()
     return None

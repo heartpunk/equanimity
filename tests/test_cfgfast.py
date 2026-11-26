@@ -55,3 +55,48 @@ def test_indirect_table(tmp_path: Path, relative: bool, sized: bool) -> None:
     assert flow.root == PC
     assert api.step(image, jump).outcomes[0].target_value is None
     assert flow.graph.get_any_node(PC) is not None
+
+
+def test_stock_split_symbols(tmp_path: Path) -> None:
+    import os
+    import shutil
+    from hashlib import sha1
+
+    root = Path(os.environ["TEST_SRCDIR"]) / os.environ["TEST_WORKSPACE"]
+    runtime, debug = root / "fixture.runtime", root / "fixture.debug"
+    api = Equanimity.for_backend("cfgfast")
+    bare = api.cfg(api.load(MapRequest(runtime, debug_store=tmp_path)))
+    assert bare.root is not None
+    address = bare.root + 16
+    assert bare.graph.get_any_node(address) is None
+    with pytest.raises(ValueError, match="build ID mismatch"):
+        api.load(MapRequest(runtime, debug_symbols=root / "fixture.other"))
+    with pytest.raises(FileNotFoundError):
+        api.load(MapRequest(runtime, debug_symbols=tmp_path / "missing"))
+    # The linker embeds a 20-byte SHA-1 build ID in a GNU note.
+    raw = debug.read_bytes()
+    marker = bytes.fromhex("040000001400000003000000") + b"GNU\0"
+    note_start = raw.index(marker) + len(marker)
+    identity = raw[note_start:note_start + sha1().digest_size].hex()
+    cached = tmp_path / ".build-id" / identity[:2] / (identity[2:] + ".debug")
+    cached.parent.mkdir(parents=True)
+    shutil.copyfile(debug, cached)
+    for request in (MapRequest(runtime, debug_symbols=debug), MapRequest(runtime, debug_store=tmp_path)):
+        image = api.load(request)
+        flow = api.cfg(image)
+        assert flow.root == bare.root
+        assert flow.graph.get_any_node(address) is not None
+        assert api.step(image, address).outcomes[0].target_value == address + 3
+
+
+def test_library_without_entry(tmp_path: Path) -> None:
+    path = tmp_path / "library"
+    write_fixture(path, [("exported", 0, b"\xc3")])
+    contents = bytearray(path.read_bytes())
+    contents[16:18] = (3).to_bytes(2, "little")
+    contents[24:32] = bytes(8)
+    path.write_bytes(contents)
+    api = Equanimity.for_backend("cfgfast")
+    flow = api.cfg(api.load(MapRequest(path)))
+    assert flow.root is None
+    assert flow.graph.get_any_node(PC) is not None

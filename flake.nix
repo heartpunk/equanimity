@@ -25,6 +25,7 @@
           PYTHONPATH = "${pkgs.python312.pkgs.makePythonPath [ aspectlib ]}:${ayxg}/python";
           EQUANIMITY_PYTHON = "${python}/bin/python3.12";
           EQUANIMITY_AYXG = "${ayxg}/python";
+          EQUANIMITY_BINUTILS = "${pkgs.binutils-unwrapped}/bin";
           EQUANIMITY_MYPY = "${pkgs.python312Packages.mypy}/bin/mypy";
           JAVA_HOME = pkgs.jdk21_headless.home;
           PYTHONNOUSERSITE = "1";
