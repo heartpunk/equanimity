@@ -104,3 +104,14 @@ def test_bare_flag_before_artifact_uses_no_guessed_endpoint(tmp_path: Path, monk
                             capture_output=True, text=True, check=True)
     assert '"backend": "cfgfast"' in result.stdout
     assert "unset or empty" in result.stderr
+
+
+@pytest.mark.parametrize("status,miss", [(404, True), (410, True), (403, False), (503, False)])
+def test_elfutils_ambiguous_enoent(status: int, miss: bool) -> None:
+    import errno
+    from equanimity._debuginfod_client import ConfirmedMiss, _lookup_error
+    trace = f"url 0 The requested URL returned error: {status}\n".encode()
+    error = _lookup_error(errno.ENOENT, trace)
+    assert isinstance(error, ConfirmedMiss) is miss
+    assert str(status) in str(error)
+    assert not isinstance(_lookup_error(errno.ENOENT, b""), ConfirmedMiss)

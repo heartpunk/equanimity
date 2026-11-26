@@ -2,7 +2,27 @@
 import ctypes
 import errno
 import os
+import re
+import tempfile
 import sys
+
+
+class ConfirmedMiss(Exception):
+    pass
+
+
+def _lookup_error(code: int, trace: bytes) -> Exception:
+    if code != errno.ENOENT:
+        return OSError(code, os.strerror(code))
+    # elfutils maps many HTTP and curl failures to ENOENT. Its verbose fd
+    # includes libcurl's per-URL error; never emit request headers or URLs.
+    statuses = re.findall(rb"^url 0 The requested URL returned error: (\d{3})\b", trace, re.MULTILINE)
+    if statuses:
+        status = int(statuses[-1])
+        if status in (404, 410):
+            return ConfirmedMiss(f"HTTP {status}")
+        return RuntimeError(f"HTTP {status}")
+    return RuntimeError("no artifact available; no confirmed HTTP miss (possibly cached)")
 
 
 def lookup(identity: str) -> bytes:
@@ -10,6 +30,8 @@ def lookup(identity: str) -> bytes:
     ptr = ctypes.c_void_p
     lib.debuginfod_begin.argtypes = []
     lib.debuginfod_begin.restype = ptr
+    lib.debuginfod_set_verbose_fd.argtypes = [ptr, ctypes.c_int]
+    lib.debuginfod_set_verbose_fd.restype = None
     lib.debuginfod_end.argtypes = [ptr]
     lib.debuginfod_end.restype = None
     lib.debuginfod_find_debuginfo.argtypes = [
@@ -19,29 +41,34 @@ def lookup(identity: str) -> bytes:
     libc = ctypes.CDLL(None)
     libc.free.argtypes = [ptr]
     libc.free.restype = None
-    client = lib.debuginfod_begin()
-    if not client:
-        raise RuntimeError("debuginfod_begin failed")
-    path = ptr()
-    try:
-        # A zero length selects the ABI's NUL-terminated hexadecimal form.
-        fd = lib.debuginfod_find_debuginfo(client, identity.encode("ascii"), 0, ctypes.byref(path))
-        if fd < 0:
-            raise OSError(-fd, os.strerror(-fd))
+    with tempfile.TemporaryFile() as trace:
+        client = lib.debuginfod_begin()
+        if not client:
+            raise RuntimeError("debuginfod_begin failed")
+        path = ptr()
         try:
-            if not path.value:
-                raise RuntimeError("libdebuginfod returned an empty cache path")
-            return ctypes.string_at(path)
+            lib.debuginfod_set_verbose_fd(client, trace.fileno())
+            # A zero length selects the ABI's NUL-terminated hexadecimal form.
+            fd = lib.debuginfod_find_debuginfo(client, identity.encode("ascii"), 0, ctypes.byref(path))
+            if fd < 0:
+                trace.seek(0)
+                raise _lookup_error(-fd, trace.read())
+            try:
+                if not path.value:
+                    raise RuntimeError("libdebuginfod returned an empty cache path")
+                return ctypes.string_at(path)
+            finally:
+                os.close(fd)
         finally:
-            os.close(fd)
-    finally:
-        libc.free(path)
-        lib.debuginfod_end(client)
+            libc.free(path)
+            lib.debuginfod_end(client)
 
 
 if __name__ == "__main__":
     try:
         sys.stdout.buffer.write(lookup(sys.argv[1]))
+    except ConfirmedMiss:
+        sys.exit(2)
     except (OSError, RuntimeError) as error:
         print(error, file=sys.stderr)
-        sys.exit(2 if isinstance(error, OSError) and error.errno == errno.ENOENT else 1)
+        sys.exit(1)
