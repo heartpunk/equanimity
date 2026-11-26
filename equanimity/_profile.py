@@ -1,0 +1,273 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+import angr as _angr
+import z3
+from aspectlib import Aspect, Proceed, Return
+
+from .stages import Analysis, RuntimePhase, Stage, Rule
+from ._binary_inventory import InventoryPolicy, PinnedBinary, inventory_project, load_pinned_binary
+from ._binary_cfg import build_static_cfg
+from ._loaded_image import load_object_set
+from ._amd64_terminals import is_ud2_instruction
+from ._dispatch import recover_block_dispatch
+from ._state import (
+    AMD64_LAYOUT, LTS_EXTRACTION_CONTEXT, Amd64AdapterError, InstructionOutcome,
+    InstructionOutcomeFamily, _PsadbwEngine, _SELECTOR_DOMAINS, _SelectorSplitRequired,
+    _concretize_unique_register_read_offset, _u64, angr_successors_checked,
+    fresh_instruction_state, normalize_outcomes, source_rip_guard,
+)
+
+@dataclass(frozen=True)
+class LoadRequest:
+    artifact: Path
+    policy: InventoryPolicy
+    objects: Path | None = None
+    provider_manifest: Path | None = None
+    code_ranges: Mapping[str, tuple[tuple[int, int], ...]] | None = None
+
+
+@dataclass(frozen=True)
+class At:
+    image: PinnedBinary
+    pc: int
+
+
+@dataclass(frozen=True)
+class AttemptRequest:
+    site: At
+    selectors: tuple[tuple[str, int], ...] = ()
+
+
+@dataclass(frozen=True)
+class CFGRequest:
+    image: PinnedBinary
+
+
+@dataclass(frozen=True)
+class HintRequest:
+    image: PinnedBinary
+    instructions: tuple[dict[str, Any], ...]
+
+
+class Load(RuntimePhase[LoadRequest, PinnedBinary]):
+    def run(self, engine, q):
+        if q.provider_manifest is not None and (q.objects is not None or q.code_ranges):
+            raise ValueError("provider manifest requires its own object and scope policy")
+        if q.provider_manifest is not None:
+            return load_pinned_binary(q.artifact, q.provider_manifest, q.policy)
+        project = load_object_set(q.artifact, q.objects)
+        manifest = inventory_project(project, q.artifact, q.policy)
+        for root, ranges in (q.code_ranges or {}).items():
+            manifest["roots"][root]["code_ranges"] = list(ranges)
+        return PinnedBinary(q.artifact, manifest, project)
+
+
+class FreshState(Stage[AttemptRequest, _angr.SimState]):
+    def run(self, engine, q):
+        return fresh_instruction_state(
+            q.site.image.project, q.site.pc, selector_assignments=dict(q.selectors),
+        )
+
+
+class SelectVexEngine(Stage[AttemptRequest, Any]):
+    def run(self, engine, q):
+        return None   # use angr's regular engine
+
+
+class AngrAttempt(Stage[AttemptRequest, tuple[Any, ...]]):
+    def run(self, engine, q):
+        pre = engine.call(FreshState, q)
+        vex = engine.call(SelectVexEngine, q)
+        return angr_successors_checked(q.site.image.project, pre, q.site.pc, vex)
+
+
+@dataclass(frozen=True)
+class FailedAttempt:
+    attempt: AttemptRequest
+    error: Exception
+
+
+class AttemptFailed(Stage[FailedAttempt, tuple[Any, ...]]):
+    def run(self, engine, q):
+        raise q.error  # default, when no recovery rule applies
+
+
+@dataclass(frozen=True)
+class Lifted:
+    site: At
+    block: Any
+
+
+class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
+    def run(self, engine, q):
+        pc, block = q.site.pc, q.block
+        if block.vex.instructions != 1 or len(block.capstone.insns) != 1:
+            raise Amd64AdapterError(f"expected one instruction at {pc:#x}")
+        posts = engine.call(AngrAttempt, AttemptRequest(q.site))
+        return normalize_outcomes(pc, block.capstone.insns[0].mnemonic, posts)
+
+
+class Step(RuntimePhase[At, InstructionOutcomeFamily]):
+    def run(self, engine, q):
+        pc = _u64(q.pc, "source")
+        block = q.image.project.factory.block(pc, num_inst=1)
+        return engine.call(ExecuteLifted, Lifted(q, block))
+
+
+class DispatchHints(Analysis[HintRequest, tuple[int, ...]]):
+    def run(self, engine, q):
+        return ()
+
+
+class CFGAnalysis(Analysis[CFGRequest, dict[str, Any]]):
+    def run(self, engine, q):
+        def hints(instructions):
+            return engine.call(DispatchHints, HintRequest(q.image, tuple(instructions)))
+
+        return build_static_cfg(q.image, dispatch_hints=hints)
+
+def always(frame):
+    return True
+
+
+def under_open_cfg(frame):
+    cfg = frame.nearest_parent(CFGAnalysis)
+    return (
+        cfg is not None
+        and cfg.request.image is frame.request.image
+        and bool(cfg.request.image.manifest.get("open_transfers"))
+    )
+
+
+@Aspect
+def publish_attempt_failure(engine, q):
+    try:
+        yield Proceed
+    except Exception as error:
+        posts = engine.call(AttemptFailed, FailedAttempt(q, error))
+        yield Return(posts)
+
+
+def needs_selector_split(frame):
+    q, caller = frame.request, frame.parent
+    return (
+        caller is not None
+        and isinstance(caller.stage, AngrAttempt)
+        and caller.request is q.attempt
+        and isinstance(q.error, _SelectorSplitRequired)
+        and q.error.name in _SELECTOR_DOMAINS
+        and q.error.name not in dict(q.attempt.selectors)
+    )
+
+
+@Aspect
+def split_selector(engine, q):
+    name = q.error.name
+    posts = []
+    for value in _SELECTOR_DOMAINS[name]:
+        retry = replace(q.attempt, selectors=(*q.attempt.selectors, (name, value)))
+        posts.extend(engine.call(AngrAttempt, retry))
+    yield Return(tuple(posts))
+
+
+def under_psadbw(frame):
+    outer = frame.nearest_parent(ExecuteLifted)
+    if outer is None or outer.request.site is not frame.request.site:
+        return False
+    insns = outer.request.block.capstone.insns
+    return len(insns) == 1 and insns[0].mnemonic == "psadbw"
+
+
+@Aspect
+def recover_dispatch(engine, q):
+    def summarize(address):
+        return engine.call(Step, At(q.image, address))
+
+    found = recover_block_dispatch(
+        q.image, list(q.instructions), summarize=summarize,
+    )
+    yield Return(tuple(found))
+
+
+@Aspect
+def use_psadbw_engine(engine, q):
+    project = q.site.image.project
+    key = (_PsadbwEngine, project)
+    if key not in engine.backend_cache:
+        engine.backend_cache[key] = _PsadbwEngine(project)
+    yield Return(engine.backend_cache[key])
+
+
+def preparing_attempt(frame):
+    caller = frame.parent
+    return (caller is not None and isinstance(caller.stage, AngrAttempt)
+            and caller.request is frame.request)
+
+
+@Aspect
+def resolve_unique_register_offset(engine, q):
+    state = yield Proceed
+    state.inspect.b(
+        "reg_read", when=_angr.BP_BEFORE,
+        action=_concretize_unique_register_read_offset,
+    )
+
+
+def exact_ud2(frame):
+    q = frame.request
+    insns = q.block.capstone.insns
+    if len(insns) != 1 or insns[0].address != q.site.pc:
+        return False
+    i = insns[0]
+    return is_ud2_instruction({
+        "mnemonic": i.mnemonic, "bytes": i.bytes.hex(), "size": i.size,
+    })
+
+
+def user_hlt(frame):
+    # L0's canonical AMD64 state is explicitly the userspace/CPL3 profile.
+    b = frame.request.block
+    return (b.vex.instructions == 1 and len(b.capstone.insns) == 1
+            and b.capstone.insns[0].mnemonic == "hlt"
+            and b.vex.jumpkind == "Ijk_SigTRAP")
+
+
+def terminal(q, *, fault, jumpkind, writes_ip):
+    pc = q.site.pc
+    target = z3.BitVecVal(pc, 64, ctx=LTS_EXTRACTION_CONTEXT)
+    return InstructionOutcomeFamily(pc, source_rip_guard(pc), (
+        InstructionOutcome(
+            outcome_id=0, guard=z3.BoolVal(True, ctx=LTS_EXTRACTION_CONTEXT),
+            updates={AMD64_LAYOUT.ip_view: target} if writes_ip else {},
+            target=target, target_value=pc, jumpkind=jumpkind, writes=(),
+            fault_kind=fault,
+        ),
+    ))
+
+
+@Aspect
+def return_ud_fault(engine, q):
+    yield Return(terminal(q, fault="invalid_opcode",
+                          jumpkind="Ijk_SigILL", writes_ip=False))
+
+
+@Aspect
+def return_hlt_fault(engine, q):
+    yield Return(terminal(q, fault="general_protection",
+                          jumpkind=q.block.vex.jumpkind, writes_ip=True))
+
+
+V0_RULES = (
+    Rule(ExecuteLifted, exact_ud2, return_ud_fault),
+    Rule(ExecuteLifted, user_hlt, return_hlt_fault),
+    Rule(FreshState, preparing_attempt, resolve_unique_register_offset),
+    Rule(SelectVexEngine, under_psadbw, use_psadbw_engine),
+    Rule(AngrAttempt, always, publish_attempt_failure),
+    Rule(AttemptFailed, needs_selector_split, split_selector),
+    Rule(DispatchHints, under_open_cfg, recover_dispatch),
+)
