@@ -16,9 +16,6 @@ Each repository exports `:elf`. Gforth also exports `:dictionary`, its packaged
 default image. The repository rule imports only the declared files. Preparation
 uses binary substitution and fails independently for an unavailable package.
 
-At analysis revision `e79d204daf01f8a877f7b2ce7324874ce9c84676`, Lua,
-QuickJS, TinyCC, WABT and Gforth were available from the NixOS binary cache.
-All five selected binaries were x86-64 ELF files without a GNU build ID.
-None of the six package derivations declared a separate debug output.
-MicroPython's Unix install recipe specifies `bin/micropython`; its exact
-output was unavailable from the NixOS and IFRL caches during verification.
+At analysis revision `0dc498bfe49baeb18b0f9891e800b53bb2603193`, all six stock outputs
+are available from the NixOS binary cache, including MicroPython 1.27.0
+and the Gforth 0.7.9_20260610 engine and dictionary.

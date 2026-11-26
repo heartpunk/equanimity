@@ -5,7 +5,7 @@
     extra-trusted-public-keys = [ "ifrl.cachix.org-1:CUs05oz05D/PBvVUZickmMvIrjHPI88Y83+kAG7e8qE=" ];
   };
   inputs = {
-    analysis-nixpkgs.url = "github:NixOS/nixpkgs/e79d204daf01f8a877f7b2ce7324874ce9c84676";
+    analysis-nixpkgs.url = "github:NixOS/nixpkgs/0dc498bfe49baeb18b0f9891e800b53bb2603193";
     ifrl.url = "github:heartpunk/ifrl/828fb149432916f8830e6e2b45d06691ae16ceea";
     ayxg = {
       url = "github:heartpunk/ayxg/ac79cf22a6812507d4f9b5da893238e6815e9dca";
