@@ -16,7 +16,9 @@ from ayxg.z3 import expr_from_z3, typed_conversion_cache
 from ._architecture import ArchitectureRecord, architecture_layout
 from ._binary_inventory import InventoryPolicy, PinnedBinary, exact_symbol_inventory_policy
 from ._debuginfod import Debuginfod
-from ._cfgfast import MapRequest, MapImage, FastCFGRequest, CFGFastAnalysis, ControlFlow
+from ._cfgfast import MapRequest, MapImage, FastCFGRequest, CFGFastAnalysis
+from ._projection import Coordinates
+from .discovery import Address, Discovery, LoadedObjectIdentity, InstructionSite, RecoveredFunction, RecoveredBlock, Transfer
 from ._cfg_blocks import instruction_index
 from ._loaded_image import loaded_image_data
 from ._profile import (
@@ -30,7 +32,8 @@ from .results import Catalog, Occurrence, Outcome, StepResult, Write
 from .stages import Engine
 
 __all__ = ["Equanimity", "LoadRequest", "Image", "InventoryPolicy", "exact_symbol_inventory_policy",
-           "Debuginfod", "MapRequest", "LoadedImage", "FastImage", "FastEquanimity", "ControlFlow", "Catalog", "Occurrence", "Outcome", "StepResult", "Write"]
+           "Debuginfod", "MapRequest", "LoadedImage", "FastImage", "FastEquanimity", "Address", "Discovery", "LoadedObjectIdentity",
+           "InstructionSite", "RecoveredFunction", "RecoveredBlock", "Transfer", "Catalog", "Occurrence", "Outcome", "StepResult", "Write"]
 
 
 @dataclass(frozen=True, eq=False)
@@ -172,7 +175,8 @@ class FastImage:
 class _FastSession:
     project: angr.Project
     regions: tuple[tuple[int, int], ...]
-    flow: ControlFlow | None = None
+    coordinates: Coordinates
+    flow: Discovery | None = None
 
 
 class FastEquanimity:
@@ -189,7 +193,7 @@ class FastEquanimity:
                             for s in obj.segments if s.is_executable and s.memsize)
             image = FastImage(_declarations(project), architecture_layout(project.arch).to_data(),
                               loaded_image_data(project))
-            self._sessions[image] = _FastSession(project, regions)
+            self._sessions[image] = _FastSession(project, regions, Coordinates(image.loaded_image))
             return image
 
     def _session(self, image: FastImage) -> _FastSession:
@@ -197,11 +201,11 @@ class FastEquanimity:
             raise ValueError("unknown image handle")
         return self._sessions[image]
 
-    def cfg(self, image: FastImage) -> ControlFlow:
+    def cfg(self, image: FastImage) -> Discovery:
         with _backend_lock:
             session = self._session(image)
             if session.flow is None:
-                session.flow = self._engine.call(CFGFastAnalysis, FastCFGRequest(session.project, session.regions))
+                session.flow = self._engine.call(CFGFastAnalysis, FastCFGRequest(session.project, session.regions, session.coordinates))
             return session.flow
 
     def step(self, image: FastImage, pc: int) -> StepResult:

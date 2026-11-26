@@ -4,11 +4,20 @@ from pathlib import Path
 
 import pytest
 
-from equanimity import Equanimity, MapRequest
+from equanimity import Address, Discovery, Equanimity, LoadedObjectIdentity, MapRequest, Transfer
 from elf import write_fixture
 from dispatch_elf import write_fixture as write_table
 
 PC = 0x401000
+
+
+def exits(flow: Discovery, pc: int) -> set[Transfer]:
+    return {t for f in flow.functions for b in f.blocks for t in b.exits if t.site.mapped == pc}
+
+
+def facts(flow: Discovery, pc: int) -> set[tuple[str, str, int | None]]:
+    return {(t.kind, t.evidence, t.target.mapped if t.target else None) for t in exits(flow, pc)}
+
 
 
 def test_entry_edges_and_step_without_cfg(tmp_path: Path) -> None:
@@ -21,11 +30,9 @@ def test_entry_edges_and_step_without_cfg(tmp_path: Path) -> None:
     assert api.step(image, PC + 7).outcomes[0].fault_kind == "invalid_opcode"
     flow = api.cfg(image)
     assert api.cfg(image) is flow
-    assert flow.root == PC
-    entry = flow.graph.get_any_node(PC)
-    assert entry is not None
-    assert {node.addr for node in flow.graph.get_successors(entry)} == {PC + 2, PC + 5}
-    assert flow.graph.get_any_node(PC + 7) is None
+    assert flow.root is not None and flow.root.mapped == PC
+    assert facts(flow, PC) == {("fallthrough", "recovered", PC + 2), ("branch", "recovered", PC + 5)}
+    assert PC + 7 not in {s.pc.mapped for f in flow.functions for b in f.blocks for s in b.sites}
 
 
 @pytest.mark.parametrize("code,count,fault", [
@@ -53,11 +60,11 @@ def test_indirect_table(tmp_path: Path, relative: bool, sized: bool) -> None:
     flow = api.cfg(image)
     jump = PC + (sum(sizes[:3]) if relative else sizes[0])
     expected = {first, second} if sized else (set() if relative else {first})
-    assert set(flow.partial_targets(jump)) == expected
-    assert flow.partial_targets(jump - 1) == ()
-    assert flow.root == PC
+    assert facts(flow, jump) == {("branch", "open", None), *(("branch", "candidate", pc) for pc in expected)}
+    assert not exits(flow, jump - 1)
+    assert flow.root is not None and flow.root.mapped == PC
     assert api.step(image, jump).outcomes[0].target_value is None
-    assert flow.graph.get_any_node(PC) is not None
+    assert PC in {f.entry.mapped for f in flow.functions}
 
 
 def test_stock_split_symbols(tmp_path: Path) -> None:
@@ -71,8 +78,9 @@ def test_stock_split_symbols(tmp_path: Path) -> None:
     api = Equanimity.for_backend("cfgfast")
     bare = api.cfg(api.load(MapRequest(runtime, debug_store=tmp_path)))
     assert bare.root is not None
-    address = bare.root + 16
-    assert bare.graph.get_any_node(address) is None
+    address = bare.root.mapped + 16
+    assert address not in {f.entry.mapped for f in bare.functions}
+    assert all(not f.names for f in bare.functions)
     with pytest.raises(ValueError, match="build ID mismatch"):
         api.load(MapRequest(runtime, debug_symbols=root / "fixture.other"))
     with pytest.raises(FileNotFoundError):
@@ -89,13 +97,13 @@ def test_stock_split_symbols(tmp_path: Path) -> None:
         image = api.load(request)
         flow = api.cfg(image)
         assert flow.root == bare.root
-        assert flow.graph.get_any_node(address) is not None
+        assert "companion_only" in next(f.names for f in flow.functions if f.entry.mapped == address)
         assert api.step(image, address).outcomes[0].target_value == address + 3
 
 
 def test_library_without_entry(tmp_path: Path) -> None:
     path = tmp_path / "library"
-    write_fixture(path, [("exported", 0, b"\xc3")])
+    write_fixture(path, [("exported", 0, b"\xc3"), ("alias", 0, b"\xc3")])
     contents = bytearray(path.read_bytes())
     contents[16:18] = (3).to_bytes(2, "little")
     contents[24:32] = bytes(8)
@@ -103,7 +111,7 @@ def test_library_without_entry(tmp_path: Path) -> None:
     api = Equanimity.for_backend("cfgfast")
     flow = api.cfg(api.load(MapRequest(path)))
     assert flow.root is None
-    assert flow.graph.get_any_node(PC) is not None
+    assert next(f.names for f in flow.functions if f.entry.mapped == PC) == ("alias", "exported")
 
 
 def test_direct_call_and_cli(tmp_path: Path) -> None:
@@ -115,10 +123,9 @@ def test_direct_call_and_cli(tmp_path: Path) -> None:
     write_fixture(path, [("caller", 0, bytes.fromhex("e80b000000c3")), ("callee", 16, b"\xc3")])
     api = Equanimity.for_backend("cfgfast")
     image = api.load(MapRequest(path))
-    graph = api.cfg(image).graph
-    caller = graph.get_any_node(PC)
-    assert caller is not None
-    assert PC + 16 in {node.addr for node in graph.get_successors(caller)}
+    flow = api.cfg(image)
+    assert facts(flow, PC) == {("call", "recovered", PC + 16), ("fallthrough", "inferred_continuation", PC + 5)}
+    assert facts(flow, PC + 16) == {("return", "open", None)}
     target, = api.step(image, PC).outcomes
     assert (target.jumpkind, target.target_value) == ("Ijk_Call", PC + 16)
     cli = Path(os.environ["TEST_SRCDIR"]) / os.environ["TEST_WORKSPACE"] / "cfg"
@@ -127,7 +134,7 @@ def test_direct_call_and_cli(tmp_path: Path) -> None:
         record = json.loads(output)
         assert record["backend"] == backend
         if backend == "cfgfast":
-            assert record["root"] == PC
+            assert record["root"] == PC and record["functions"] == len(flow.functions)
         else:
             assert "caller" in record["roots"]
 
@@ -147,13 +154,10 @@ def test_relative_qemu_fixture(tmp_path: Path) -> None:
     api = Equanimity.for_backend("cfgfast")
     image = api.load(MapRequest(path))
     flow = api.cfg(image)
-    assert flow.root == entry & ~4095  # The fixture ELF starts before its named function.
+    assert flow.root is not None and flow.root.mapped == entry & ~4095  # The fixture ELF starts before its named function.
     jump = entry + len(original) - 2
     assert api.step(image, jump).outcomes[0].target_value is None
-    node = flow.graph.get_any_node(jump, anyaddr=True)
-    assert node is not None
-    assert set(flow.partial_targets(jump)) == set(targets)
-    assert {n.addr for n in flow.graph.get_successors(node)} == set(targets)
+    assert facts(flow, jump) == {("branch", "open", None), *(("branch", "candidate", pc) for pc in targets)}
 
 
 def test_external_object_identity_and_mapped_code(tmp_path: Path) -> None:
@@ -186,14 +190,21 @@ def test_external_object_identity_and_mapped_code(tmp_path: Path) -> None:
     assert segment["executable"] and segment["address"] == 0x900000
     assert bytes.fromhex(segment["bytes"])[0x1000:0x1006] == bytes.fromhex("4801d8c30f0b")
     flow = api.cfg(image)
-    assert flow.root == PC
-    assert flow.graph.get_any_node(0x901000) is not None
+    assert flow.root is not None and flow.root.mapped == PC
+    fn = next(f for f in flow.functions if "library_fn" in f.names)
+    identity = LoadedObjectIdentity(expected[library], 0x900000)
+    assert fn.entry == Address(0x901000, identity, 0x1000)
+    block, = fn.blocks
+    assert (block.start, block.end) == (fn.entry, Address(0x901004, identity, 0x1004))
+    assert [(s.pc.linked, s.size, s.mnemonic, s.operands) for s in block.sites] == [
+        (0x1000, 3, "add", "rax, rbx"), (0x1003, 1, "ret", "")]
+    assert block.exits[0].site == Address(0x901003, identity, 0x1003)
     assert api.step(image, 0x901000).outcomes[0].target_value == 0x901003
     assert api.step(image, 0x901004).outcomes[0].fault_kind == "invalid_opcode"
 
 
 def test_cfg_runs_once_and_only_on_demand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from equanimity import ControlFlow, _profile
+    from equanimity import _profile
     from equanimity._cfgfast import CFGFastAnalysis, FastCFGRequest
     from equanimity.stages import Engine
 
@@ -202,7 +213,7 @@ def test_cfg_runs_once_and_only_on_demand(tmp_path: Path, monkeypatch: pytest.Mo
 
     original = CFGFastAnalysis.perform
     calls = 0
-    def count(stage: CFGFastAnalysis, engine: Engine, request: FastCFGRequest) -> ControlFlow:
+    def count(stage: CFGFastAnalysis, engine: Engine, request: FastCFGRequest) -> Discovery:
         nonlocal calls
         calls += 1
         return original(stage, engine, request)
@@ -226,3 +237,54 @@ def test_cfg_runs_once_and_only_on_demand(tmp_path: Path, monkeypatch: pytest.Mo
     assert calls == 0
     assert api.cfg(image) is api.cfg(image)
     assert calls == 1
+
+def test_terminal_call_and_detached_discovery(tmp_path: Path) -> None:
+    from dataclasses import replace
+    from equanimity.unsafe.angr import raw_cfgfast
+
+    path = tmp_path / "terminal"
+    write_fixture(path, [("entry", 0, bytes.fromhex("e800200000"))])
+    api = Equanimity.for_backend("cfgfast")
+    flow = api.cfg(api.load(MapRequest(path)))
+    call, = exits(flow, PC)
+    assert (call.kind, call.evidence, call.target) == ("call", "recovered", Address(PC + 0x2005, None, None))
+    block = flow.functions[0].blocks[0]
+    assert block.end == Address(PC + 5, block.start.object, PC + 5)
+    assert raw_cfgfast(flow).model.get_any_node(PC) is not None
+    detached = replace(flow)
+    assert detached != flow and detached.functions == flow.functions
+    with pytest.raises(ValueError, match="no live CFGFast backing"):
+        raw_cfgfast(detached)
+
+
+def test_overlapping_instruction_streams(tmp_path: Path) -> None:
+    path = tmp_path / "overlap"
+    # The branch lands inside MOV EAX, 0x90909090, starting a second legal decode.
+    write_fixture(path, [("entry", 0, bytes.fromhex("7401b890909090c3"))])
+    api = Equanimity.for_backend("cfgfast")
+    flow = api.cfg(api.load(MapRequest(path)))
+    blocks = next(f.blocks for f in flow.functions if f.entry.mapped == PC)
+    sites = {s.pc.mapped: s for b in blocks for s in b.sites}
+    assert sites[PC + 2].size == 5
+    assert ("branch", "recovered", PC + 3) in facts(flow, PC)
+    assert any(b.start.mapped == PC + 2 and b.end.mapped > PC + 3 for b in blocks)
+
+def test_shared_suffix_membership(tmp_path: Path) -> None:
+    path = tmp_path / "shared"
+    # The taken path enters the suffix of ADD; INC; RET at the INC boundary.
+    write_fixture(path, [("entry", 0, bytes.fromhex("74034801d848ffc0c3"))])
+    api = Equanimity.for_backend("cfgfast")
+    flow = api.cfg(api.load(MapRequest(path)))
+    blocks = next(f.blocks for f in flow.functions if f.entry.mapped == PC)
+    streams = {b.start.mapped: tuple(s.pc.mapped for s in b.sites) for b in blocks}
+    assert streams[PC + 2] == (PC + 2, PC + 5, PC + 8)
+    assert streams[PC + 5] == (PC + 5, PC + 8)
+
+
+@pytest.mark.parametrize("code,kind", [("ffd0", "call"), ("f4", "unknown")])
+def test_open_terminal_transfer(tmp_path: Path, code: str, kind: str) -> None:
+    path = tmp_path / "open"
+    write_fixture(path, [("entry", 0, bytes.fromhex(code))])
+    api = Equanimity.for_backend("cfgfast")
+    flow = api.cfg(api.load(MapRequest(path)))
+    assert facts(flow, PC) == {(kind, "open", None)}

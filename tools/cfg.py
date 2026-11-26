@@ -28,7 +28,7 @@ def main() -> None:
         request = MapRequest(args.artifact, debug_symbols=args.debug_symbols,
                              debug_store=args.debug_store or Path("/usr/lib/debug"), debuginfod=args.debuginfod)
         flow = fast.cfg(fast.load(request))
-        summary = {"backend": "cfgfast", "root": flow.root, "nodes": len(flow.graph.graph)}
+        summary = {"backend": "cfgfast", "root": flow.root.mapped if flow.root else None, "functions": len(flow.functions)}
     else:
         if not args.comparison_symbol or args.debug_symbols or args.debug_store or args.debuginfod != Debuginfod.OFF:
             parser.error("the comparison backend requires --comparison-symbol and accepts no debug companion")

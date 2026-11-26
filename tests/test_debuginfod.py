@@ -31,7 +31,7 @@ def test_precedence_and_remote_verification(tmp_path: Path, monkeypatch: pytest.
         image = api.load(MapRequest(runtime, debug_symbols=explicit, debug_store=tmp_path, debuginfod=choice))
         flow = api.cfg(image)
         assert flow.root is not None
-        return flow.graph.get_any_node(flow.root + 16) is not None
+        return flow.root.mapped + 16 in {f.entry.mapped for f in flow.functions}
 
     assert not discovered(choice=Debuginfod.OFF)
     cached = tmp_path / ".build-id" / identity[:2] / (identity[2:] + ".debug")
@@ -142,5 +142,5 @@ def test_environment_list_reaches_helper(tmp_path: Path, monkeypatch: pytest.Mon
     image = api.load(MapRequest(fixture("fixture.runtime"), debug_store=tmp_path,
                                 debuginfod=Debuginfod.ENVIRONMENT))
     flow = api.cfg(image)
-    assert flow.root is not None and flow.graph.get_any_node(flow.root + 16) is not None
+    assert flow.root is not None and flow.root.mapped + 16 in {f.entry.mapped for f in flow.functions}
     assert calls == [urls]
