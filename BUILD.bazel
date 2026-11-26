@@ -24,3 +24,14 @@ py_test(
     imports = ["tests"],
     deps = [":equanimity"],
 )
+
+py_test(
+    name = "typecheck",
+    srcs = ["tools/typecheck.py"],
+    main = "tools/typecheck.py",
+    data = glob(["equanimity/**/*.py", "tests/**/*.py", "tools/**/*.py"], exclude = ["tools/typecheck.py"]) + [
+        "mypy.ini",
+        "@equanimity_runtime//:mypy",
+    ],
+    deps = ["@equanimity_runtime//:extras"],
+)

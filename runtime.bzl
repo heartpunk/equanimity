@@ -4,6 +4,7 @@ def _runtime(ctx):
     interpreter = ctx.getenv("EQUANIMITY_PYTHON")
     if not interpreter or not interpreter.startswith("/nix/store/") or not ctx.path(interpreter).exists:
         fail("Run Bazel in the Equanimity dev shell")
+    ctx.symlink(ctx.getenv("EQUANIMITY_MYPY"), "mypy")
     imports = []
     for index, path in enumerate(ctx.getenv("PYTHONPATH", "").split(":")):
         if not path.startswith("/nix/store/"):
@@ -14,6 +15,7 @@ def _runtime(ctx):
     ctx.file("BUILD.bazel", """\
 load("@rules_python//python:defs.bzl", "py_library", "py_runtime", "py_runtime_pair")
 package(default_visibility = ["//visibility:public"])
+exports_files(["mypy"])
 py_runtime(name = "python", interpreter_path = %s, python_version = "PY3")
 py_runtime_pair(name = "pair", py3_runtime = ":python")
 toolchain(name = "toolchain", toolchain = ":pair", toolchain_type = "@bazel_tools//tools/python:toolchain_type")
