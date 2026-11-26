@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 
 py_test(
     name = "smoke",
@@ -54,5 +54,12 @@ py_test(
     srcs = ["tests/check.py", "tests/test_cfgfast.py", "tests/elf.py", "tests/dispatch_elf.py"],
     main = "tests/check.py",
     imports = ["tests"],
+    deps = [":equanimity"],
+)
+
+py_binary(
+    name = "cfg",
+    srcs = ["tools/cfg.py"],
+    main = "tools/cfg.py",
     deps = [":equanimity"],
 )
