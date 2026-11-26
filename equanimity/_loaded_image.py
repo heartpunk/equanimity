@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from typing import Protocol, cast
 import hashlib
 import json
+from io import BytesIO
 from pathlib import Path
 from . import _debuginfod
 from ._debuginfod import Debuginfod
@@ -96,30 +97,29 @@ def load_object_set(artifact: Path, specification: Path | None = None, *,
                     debuginfod: Debuginfod = Debuginfod.OFF) -> angr.Project:
     """No dependency searching or SimProcedure substitution; exact object set."""
     objects = json.loads(specification.read_text()) if specification else []
-    paths: list[str] = []
+    expected_hashes: dict[str, str] = {}
     options: dict[str, dict[str, int]] = {}
     for record in objects:
         path = Path(record['path']).resolve()
-        if hashlib.sha256(path.read_bytes()).hexdigest() != record['sha256']:
-            raise ValueError(f"object hash mismatch: {path}")
         if str(path) in options or path == artifact.resolve():
             raise ValueError(f"duplicate object in specification: {path}")
-        paths.append(str(path))
+        expected_hashes[str(path)] = record["sha256"]
         options[str(path)] = {'base_addr': record['base_addr']}
     companion = _debug_companion(artifact, debug_symbols, debug_store, debuginfod)
     project = angr.Project(str(artifact), auto_load_libs=False,
-        use_sim_procedures=False, load_options={'force_load_libs': paths, 'lib_opts': options,
+        use_sim_procedures=False, load_options={'force_load_libs': list(expected_hashes), 'lib_opts': options,
             'main_opts': {'debug_symbols': str(companion)} if companion else {}, 'load_debug_info': False})
-    actual = {str(Path(obj.binary).resolve()) for obj in project.loader.all_objects
-              if getattr(obj, 'binary', None) and Path(obj.binary).is_file()}
-    expected = {str(artifact.resolve()), *paths}
+    actual = {str(Path(obj.binary).resolve()) for obj in project.loader.all_elf_objects}
+    expected = {str(artifact.resolve()), *expected_hashes}
     if actual != expected:
         raise ValueError(f"loaded object set differs: expected={expected}, actual={actual}")
-    for obj in project.loader.all_objects:
-        if not getattr(obj, "binary", None):
+    for elf in project.loader.all_elf_objects:
+        object_path = str(Path(elf.binary).resolve())
+        if object_path not in expected_hashes:
             continue
-        object_path = str(Path(obj.binary).resolve())
-        if object_path in options and obj.mapped_base != options[object_path]["base_addr"]:
+        if elf.cached_content is None or hashlib.sha256(elf.cached_content).hexdigest() != expected_hashes[object_path]:
+            raise ValueError(f"object hash mismatch: {object_path}")
+        if elf.mapped_base != options[object_path]["base_addr"]:
             raise ValueError(f"loaded object base differs for {object_path}")
     hook_candidates = {project.entry}
     for obj in project.loader.all_objects:
@@ -133,13 +133,13 @@ def load_object_set(artifact: Path, specification: Path | None = None, *,
     return project
 
 
-def skipped_elf_relocations(obj: Backend) -> list[SkippedRelocation]:
+def skipped_elf_relocations(obj: Backend, content: bytes) -> list[SkippedRelocation]:
     """CLE discards unimplemented ELF relocation entries; retain them explicitly."""
     table = ALL_RELOCATIONS.get(obj.arch.name)
     if table is None:
         raise ValueError(f"unsupported ELF relocation architecture: {obj.arch.name}")
     result: list[SkippedRelocation] = []
-    with open(obj.binary, 'rb') as stream:
+    with BytesIO(content) as stream:
         elf = ELFFile(stream)
         if elf.num_sections() == 0:
             raise ValueError(f"ELF has no section-based relocation inventory: {obj.binary}")
@@ -163,10 +163,12 @@ def skipped_elf_relocations(obj: Backend) -> list[SkippedRelocation]:
 def loaded_image_data(project: angr.Project) -> LoadedImage:
     """Snapshot is an initialization artifact, never instruction semantics."""
     objects: list[ObjectRecord] = []
-    for obj in project.loader.all_objects:
-        path = Path(obj.binary) if getattr(obj, 'binary', None) else None
-        if path is None or not path.is_file():
-            continue
+    mapped_objects = project.loader.all_elf_objects
+    for obj in mapped_objects:
+        # Pinned CLE retains the original stream contents before relocation.
+        content = obj.cached_content
+        if content is None:
+            raise ValueError(f"missing loaded ELF content: {obj.binary}")
         segments: list[Segment] = []
         for segment in obj.segments:
             size = segment.memsize
@@ -175,7 +177,7 @@ def loaded_image_data(project: angr.Project) -> LoadedImage:
                 'executable': bool(segment.is_executable),
                 'bytes': project.loader.memory.load(segment.min_addr, size).hex()})
         relocations: list[RelocationRecord] = []
-        skipped = skipped_elf_relocations(obj)
+        skipped = skipped_elf_relocations(obj, content)
         undefined_bytes: list[UndefinedBytes] = [
             {"address": record["address"], "size": record["size"], "reason": record["reason"]}
             for record in skipped
@@ -183,8 +185,7 @@ def loaded_image_data(project: angr.Project) -> LoadedImage:
         for reloc in obj.relocs:
             symbol = getattr(reloc, 'symbol', None)
             resolved = getattr(reloc, 'resolvedby', None)
-            resolved_path = getattr(getattr(resolved, 'owner', None), 'binary', None)
-            real_target = bool(resolved_path and Path(resolved_path).is_file())
+            real_target = resolved is not None and resolved.owner in mapped_objects
             pending_resolver = isinstance(reloc, GenericIRelativeReloc)
             if not reloc.resolved or (resolved is not None and not real_target) or pending_resolver:
                 undefined_bytes.append({'address': reloc.rebased_addr,
@@ -193,7 +194,7 @@ def loaded_image_data(project: angr.Project) -> LoadedImage:
                 'symbol': symbol.name if symbol else None,
                 'resolved': bool(reloc.resolved and (resolved is None or real_target) and not pending_resolver),
                 'target': resolved.rebased_addr if resolved else None})
-        objects.append({'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
+        objects.append({'path': str(obj.binary), 'sha256': hashlib.sha256(content).hexdigest(),
             'mapped_base': obj.mapped_base, 'linked_base': obj.linked_base,
             'segments': segments, 'relocations': relocations,
             'undefined_bytes': undefined_bytes, 'skipped_relocations': skipped})

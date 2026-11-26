@@ -30,7 +30,7 @@ from .results import Catalog, Occurrence, Outcome, StepResult, Write
 from .stages import Engine
 
 __all__ = ["Equanimity", "LoadRequest", "Image", "InventoryPolicy", "exact_symbol_inventory_policy",
-           "Debuginfod", "MapRequest", "FastImage", "FastEquanimity", "ControlFlow", "Catalog", "Occurrence", "Outcome", "StepResult", "Write"]
+           "Debuginfod", "MapRequest", "LoadedImage", "FastImage", "FastEquanimity", "ControlFlow", "Catalog", "Occurrence", "Outcome", "StepResult", "Write"]
 
 
 @dataclass(frozen=True, eq=False)
@@ -165,6 +165,7 @@ class Equanimity:
 class FastImage:
     declarations: tuple[Declaration, ...]
     architecture: ArchitectureRecord
+    loaded_image: LoadedImage
 
 
 @dataclass
@@ -186,7 +187,8 @@ class FastEquanimity:
             regions = tuple((s.min_addr, s.max_addr + 1)
                             for obj in project.loader.all_elf_objects
                             for s in obj.segments if s.is_executable and s.memsize)
-            image = FastImage(_declarations(project), architecture_layout(project.arch).to_data())
+            image = FastImage(_declarations(project), architecture_layout(project.arch).to_data(),
+                              loaded_image_data(project))
             self._sessions[image] = _FastSession(project, regions)
             return image
 

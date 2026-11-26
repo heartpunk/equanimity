@@ -171,15 +171,25 @@ def test_external_object_identity_and_mapped_code(tmp_path: Path) -> None:
     spec.write_text(json.dumps([record]))
     api = Equanimity.for_backend("cfgfast")
     image = api.load(MapRequest(main, objects=spec))
+    expected = {main: sha256(main.read_bytes()).hexdigest(), library: sha256(contents).hexdigest()}
+    record["sha256"] = "0" * 64
+    spec.write_text(json.dumps([record]))
+    with pytest.raises(ValueError, match="object hash mismatch"):
+        api.load(MapRequest(main, objects=spec))
+    main.unlink()
+    library.unlink()
+    spec.unlink()
+    objects = {Path(obj["path"]): obj for obj in image.loaded_image["objects"]}
+    assert {path: obj["sha256"] for path, obj in objects.items()} == expected
+    assert (objects[library]["linked_base"], objects[library]["mapped_base"]) == (0, 0x900000)
+    segment, = objects[library]["segments"]
+    assert segment["executable"] and segment["address"] == 0x900000
+    assert bytes.fromhex(segment["bytes"])[0x1000:0x1006] == bytes.fromhex("4801d8c30f0b")
     flow = api.cfg(image)
     assert flow.root == PC
     assert flow.graph.get_any_node(0x901000) is not None
     assert api.step(image, 0x901000).outcomes[0].target_value == 0x901003
     assert api.step(image, 0x901004).outcomes[0].fault_kind == "invalid_opcode"
-    record["sha256"] = "0" * 64
-    spec.write_text(json.dumps([record]))
-    with pytest.raises(ValueError, match="object hash mismatch"):
-        api.load(MapRequest(main, objects=spec))
 
 
 def test_cfg_runs_once_and_only_on_demand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

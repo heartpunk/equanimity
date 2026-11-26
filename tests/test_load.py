@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from equanimity import Equanimity, LoadRequest, exact_symbol_inventory_policy
+from equanimity import Equanimity, LoadRequest, MapRequest, exact_symbol_inventory_policy
 
 
 def load(path: Path, specification: Path | None=None) -> LoadedImage:
@@ -193,6 +193,45 @@ class LoadedImageSemantics(unittest.TestCase):
                     self.check_masks(damaged, base, expected)
                 rejected_masks += 1
             self.assertEqual(rejected_masks, 2, "all mask corruption controls ran")
+
+    def test_fast_load_preserves_relocated_bytes_and_undefined_ranges(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "relocations.so"
+            # RELATIVE writes base + addend; PC32 is unresolved, TLSDESC skipped.
+            elf_fixture(path, ((0, 8, 0, 0x200), (8, 2, 1, 0), (24, 37, 0, 0x200), (40, 36, 1, 0)))
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            # Simulate a pathname replacement between CLE mapping and snapshot capture.
+            from unittest.mock import patch
+            import angr
+            from equanimity._cfgfast import MapImage
+            from equanimity.stages import Engine
+
+            perform = MapImage.perform
+            def map_then_replace(stage: MapImage, engine: Engine, request: MapRequest) -> angr.Project:
+                project = perform(stage, engine, request)
+                replacement = path.with_suffix(".new")
+                elf_fixture(replacement)
+                replacement.replace(path)
+                return project
+
+            with patch.object(MapImage, "perform", map_then_replace):
+                image = Equanimity.for_backend("cfgfast").load(MapRequest(path))
+            path.unlink()
+            snapshot = image.loaded_image
+            base = snapshot["objects"][0]["mapped_base"]
+            obj = self.check_masks(snapshot, base, [
+                (0x308, 4, "unresolved-relocation"), (0x318, 8, "pending-resolver"),
+                (0x328, 16, "unsupported-tls-descriptor"),
+            ])
+            self.assertEqual(obj["sha256"], digest)
+            segment, = obj["segments"]
+            raw = bytes.fromhex(segment["bytes"])
+            self.assertEqual(int.from_bytes(raw[0x300:0x308], "little"), base + 0x200)
+            self.assertEqual(raw[0x328:0x338], bytes(range(0xa8, 0xb8)))
+            self.assertEqual([(r["address"] - base, r["resolved"]) for r in obj["relocations"]],
+                             [(0x300, True), (0x308, False), (0x318, False)])
+            skipped, = obj["skipped_relocations"]
+            self.assertEqual((skipped["linked_address"], skipped["elf_type"]), (0x328, 36))
 
     def test_exact_objects_and_hash_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
