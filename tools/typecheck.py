@@ -11,12 +11,8 @@ def main() -> int:
     checker, = runfiles.glob("*equanimity_runtime/mypy")
     # Source-only AYXG and Aspectlib are supplied as separate Bazel imports.
     extras = [str(path) for path in checker.parent.glob("site*") if (path / "ayxg").is_dir()]
-    sources = sorted(
-        str(path.relative_to(project))
-        for directory in ("equanimity", "tests", "tools")
-        for path in (project / directory).rglob("*.py")
-        if path.is_symlink() or path.stat().st_size
-    )
+    sources = sys.argv[1:]
+    subprocess.run([str(checker), "--version"], check=True)
     return subprocess.run(
         [str(checker), "--config-file=mypy.ini", "--python-executable", sys.executable,
          "--cache-dir", os.environ["TEST_TMPDIR"], *sources],

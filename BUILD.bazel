@@ -25,12 +25,19 @@ py_test(
     deps = [":equanimity"],
 )
 
+filegroup(
+    name = "checked_python",
+    srcs = glob(["**/*.py"], exclude = ["bazel-*/**"]),
+)
+
 py_test(
     name = "typecheck",
     legacy_create_init = False,
     srcs = ["tools/typecheck.py"],
     main = "tools/typecheck.py",
-    data = glob(["typing/**/*.pyi", "equanimity/**/*.py", "tests/**/*.py", "tools/**/*.py"], exclude = ["tools/typecheck.py"]) + [
+    args = ["$(locations :checked_python)"],
+    data = glob(["typing/**/*.pyi"]) + [
+        ":checked_python",
         "mypy.ini",
         "@equanimity_runtime//:mypy",
     ],

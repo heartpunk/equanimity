@@ -12,6 +12,7 @@ from weakref import WeakKeyDictionary
 from ayxg.expr import Declaration, TermSort, TypedExpr
 from ayxg.z3 import expr_from_z3, typed_conversion_cache
 
+from ._architecture import ArchitectureRecord
 from ._binary_inventory import InventoryPolicy, PinnedBinary, exact_symbol_inventory_policy
 from ._cfg_blocks import instruction_index
 from ._loaded_image import loaded_image_data
@@ -33,7 +34,7 @@ __all__ = ["Equanimity", "LoadRequest", "Image", "InventoryPolicy", "exact_symbo
 class Image:
     manifest: Inventory
     declarations: tuple[Declaration, ...]
-    architecture: dict[str, object]
+    architecture: ArchitectureRecord
     loaded_image: LoadedImage | None
     profile: str
 

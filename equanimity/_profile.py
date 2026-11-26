@@ -140,13 +140,16 @@ def under_open_cfg(frame: Invocation) -> bool:
     cfg = frame.nearest_parent(CFGAnalysis)
     return (
         cfg is not None
-        and cfg.request.image is frame.request.image
-        and bool(cfg.request.image.manifest.get("open_transfers"))
+        and cfg.request_for(CFGAnalysis).image is frame.request_for(DispatchHints).image
+        and bool(cfg.request_for(CFGAnalysis).image.manifest.get("open_transfers"))
     )
 
 
+type Advice[R] = Generator[type[Proceed] | Return[R], R, None]
+
+
 @Aspect
-def publish_attempt_failure(engine: Engine, q: AttemptRequest) -> Generator[object, object, None]:
+def publish_attempt_failure(engine: Engine, q: AttemptRequest) -> Advice[tuple[AMD64State, ...]]:
     try:
         yield Proceed
     except Exception as error:
@@ -155,7 +158,7 @@ def publish_attempt_failure(engine: Engine, q: AttemptRequest) -> Generator[obje
 
 
 def needs_selector_split(frame: Invocation) -> bool:
-    q, caller = frame.request, frame.parent
+    q, caller = frame.request_for(AttemptFailed), frame.parent
     return (
         caller is not None
         and isinstance(caller.stage, AngrAttempt)
@@ -167,7 +170,7 @@ def needs_selector_split(frame: Invocation) -> bool:
 
 
 @Aspect
-def split_selector(engine: Engine, q: FailedAttempt) -> Generator[object, object, None]:
+def split_selector(engine: Engine, q: FailedAttempt) -> Advice[tuple[AMD64State, ...]]:
     assert isinstance(q.error, _SelectorSplitRequired)
     name = q.error.name
     posts: list[AMD64State] = []
@@ -179,14 +182,14 @@ def split_selector(engine: Engine, q: FailedAttempt) -> Generator[object, object
 
 def under_psadbw(frame: Invocation) -> bool:
     outer = frame.nearest_parent(ExecuteLifted)
-    if outer is None or outer.request.site is not frame.request.site:
+    if outer is None or outer.request_for(ExecuteLifted).site is not frame.request_for(SelectVexEngine).site:
         return False
-    insns = outer.request.block.capstone.insns
+    insns = outer.request_for(ExecuteLifted).block.capstone.insns
     return len(insns) == 1 and insns[0].mnemonic in {"psadbw", "vpsadbw"}
 
 
 @Aspect
-def recover_dispatch(engine: Engine, q: HintRequest) -> Generator[object, object, None]:
+def recover_dispatch(engine: Engine, q: HintRequest) -> Advice[tuple[int, ...]]:
     def summarize(address: int) -> InstructionOutcomeFamily:
         return engine.call(Step, At(q.image, address))
 
@@ -197,12 +200,12 @@ def recover_dispatch(engine: Engine, q: HintRequest) -> Generator[object, object
 
 
 @Aspect
-def use_psadbw_engine(engine: Engine, q: AttemptRequest) -> Generator[object, object, None]:
+def use_psadbw_engine(engine: Engine, q: AttemptRequest) -> Advice[_PsadbwEngine | None]:
     project = q.site.image.project
     key = (_PsadbwEngine, project)
     if key not in engine.backend_cache:
         engine.backend_cache[key] = _PsadbwEngine(project)
-    yield Return(engine.backend_cache[key])
+    yield Return(cast(_PsadbwEngine, engine.backend_cache[key]))
 
 
 def preparing_attempt(frame: Invocation) -> bool:
@@ -212,7 +215,7 @@ def preparing_attempt(frame: Invocation) -> bool:
 
 
 @Aspect
-def resolve_unique_register_offset(engine: Engine, q: AttemptRequest) -> Generator[object, AMD64State, None]:
+def resolve_unique_register_offset(engine: Engine, q: AttemptRequest) -> Advice[AMD64State]:
     state = yield Proceed
     state.inspect.b(
         EventType.REG_READ, when=_angr.BP_BEFORE,
@@ -221,7 +224,7 @@ def resolve_unique_register_offset(engine: Engine, q: AttemptRequest) -> Generat
 
 
 def exact_ud2(frame: Invocation) -> bool:
-    q = frame.request
+    q = frame.request_for(ExecuteLifted)
     insns = q.block.capstone.insns
     if len(insns) != 1 or insns[0].address != q.site.pc:
         return False
@@ -233,7 +236,7 @@ def exact_ud2(frame: Invocation) -> bool:
 
 def user_hlt(frame: Invocation) -> bool:
     # L0's canonical AMD64 state is explicitly the userspace/CPL3 profile.
-    b = frame.request.block
+    b = frame.request_for(ExecuteLifted).block
     return (b.vex.instructions == 1 and len(b.capstone.insns) == 1
             and b.capstone.insns[0].mnemonic == "hlt"
             and b.vex.jumpkind == "Ijk_SigTRAP")
@@ -253,13 +256,13 @@ def terminal(q: Lifted, *, fault: str, jumpkind: str, writes_ip: bool) -> Instru
 
 
 @Aspect
-def return_ud_fault(engine: Engine, q: Lifted) -> Generator[object, object, None]:
+def return_ud_fault(engine: Engine, q: Lifted) -> Advice[InstructionOutcomeFamily]:
     yield Return(terminal(q, fault="invalid_opcode",
                           jumpkind="Ijk_SigILL", writes_ip=False))
 
 
 @Aspect
-def return_hlt_fault(engine: Engine, q: Lifted) -> Generator[object, object, None]:
+def return_hlt_fault(engine: Engine, q: Lifted) -> Advice[InstructionOutcomeFamily]:
     yield Return(terminal(q, fault="general_protection",
                           jumpkind=cast(str, q.block.vex.jumpkind), writes_ip=True))
 

@@ -142,7 +142,7 @@ def _function_symbol_at(project: angr.Project, address: int) -> _FunctionSymbol 
     """Choose one exact, sized in-object function symbol at an address."""
 
     image = project.loader.main_object
-    candidates = [
+    candidates: list[_FunctionSymbol] = [
         symbol
         for obj in project.loader.all_objects
         for symbol in obj.symbols

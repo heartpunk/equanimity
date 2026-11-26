@@ -400,7 +400,7 @@ def _initial_cc_dep1(flag_bvs: Mapping[str, _claripy.ast.BV]) -> _claripy.ast.BV
 def _access_size(value: int | _claripy.ast.BV, field: str) -> int:
     try:
         size = int(value) if not hasattr(value, "op") else (
-            int(value.args[0]) if value.op == "BVV" else 0
+            int(cast(_claripy.ast.BV, value).args[0]) if value.op == "BVV" else 0
         )
     except (TypeError, ValueError):
         size = 0

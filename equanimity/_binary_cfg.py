@@ -584,12 +584,12 @@ def _walk_function(
                         discovered_stop_points.update(local_targets)
                         # Already decoded instruction streams will be split
                         # below; do not decode their suffixes a second time.
-                        decoded_addresses = {item["address"] for item in instructions}
-                        decoded_addresses.update(
+                        known_instruction_starts = {item["address"] for item in instructions}
+                        known_instruction_starts.update(
                             item["address"] for previous in blocks
                             for item in previous["instructions"]
                         )
-                        seen.update(local_targets & decoded_addresses)
+                        seen.update(local_targets & known_instruction_starts)
                 if site not in jump_tables and not pinned.manifest.get("open_transfers"):
                     raise InventoryError(
                         f"{root_name}: undeclared indirect jump at {site:#x}"

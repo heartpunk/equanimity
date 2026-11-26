@@ -45,7 +45,7 @@ def test_nested_advice_and_restoration() -> None:
             return engine.call(Inner, request)
 
     @Aspect
-    def observe(engine: Engine, request: int) -> Generator[object, int, None]:
+    def observe(engine: Engine, request: int) -> Generator[type[Proceed], int, None]:
         seen.append(("entry", request))
         try:
             value = yield Proceed
@@ -81,7 +81,7 @@ def test_profile_attempt_order_and_failure_scope(tmp_path: Path, monkeypatch: py
     def trace(project: angr.Project, state: AMD64State, source: int, vex: _PsadbwEngine | None) -> tuple[AMD64State, ...]:
         frame = current.get()
         assert frame is not None
-        checks.append((frame.request.selectors, state, type(vex).__name__))
+        checks.append((frame.request_for(stages.AngrAttempt).selectors, state, type(vex).__name__))
         return original(project, state, source, vex)
     monkeypatch.setattr(stages, "angr_successors_checked", trace)
     api.step(image, add)

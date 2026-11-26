@@ -6,7 +6,34 @@ adapter; all other modeled registers, including artificial ones, are retained.
 """
 from __future__ import annotations
 from dataclasses import dataclass
-from typing import Any
+from collections.abc import Sequence
+from typing import TypedDict, cast
+
+import archinfo
+
+
+class StorageRecord(TypedDict):
+    name: str
+    offset: int
+    size_bytes: int
+
+
+class ViewRecord(TypedDict):
+    name: str
+    storage_name: str
+    byte_offset: int
+    size_bytes: int
+
+
+class ArchitectureRecord(TypedDict):
+    name: str
+    storage: Sequence[StorageRecord]
+    views: Sequence[ViewRecord]
+    ip_view: str
+    sp_view: str
+    address_bits: int
+    register_endness: str
+    memory_endness: str
 
 
 class ArchitectureLayoutError(ValueError):
@@ -44,7 +71,7 @@ class ArchitectureLayout:
     memory_endness: str
 
     @classmethod
-    def from_data(cls, value: dict[str, Any]) -> ArchitectureLayout:
+    def from_data(cls, value: ArchitectureRecord) -> ArchitectureLayout:
         return cls(value["name"], tuple(RegisterStorage(**item) for item in value["storage"]),
                    tuple(RegisterView(**item) for item in value["views"]),
                    value["ip_view"], value["sp_view"], value["address_bits"],
@@ -56,9 +83,9 @@ class ArchitectureLayout:
     def view(self, name: str) -> RegisterView:
         return next(item for item in self.views if item.name == name)
 
-    def to_data(self) -> dict[str, Any]:
+    def to_data(self) -> ArchitectureRecord:
         from dataclasses import asdict
-        return asdict(self)
+        return cast(ArchitectureRecord, asdict(self))
 
 
 # This is a semantic representation policy, not a register inventory. These
@@ -66,7 +93,7 @@ class ArchitectureLayout:
 NORMALIZED_AMD64_FLAGS = frozenset(("cc_op", "cc_dep1", "cc_dep2", "cc_ndep"))
 
 
-def architecture_layout(arch: Any) -> ArchitectureLayout:
+def architecture_layout(arch: archinfo.Arch) -> ArchitectureLayout:
     if arch.name != "AMD64" or arch.bits != 64:
         raise ArchitectureLayoutError(f"unsupported architecture {arch.name}/{arch.bits}")
     candidates = []
@@ -97,7 +124,7 @@ def architecture_layout(arch: Any) -> ArchitectureLayout:
             raise ArchitectureLayoutError(f"register view {name} has {len(owners)} owners")
         owner = owners[0]
         views.append(RegisterView(name, owner.name, offset - owner.offset, size))
-    def control_name(offset: int) -> str:
+    def control_name(offset: int | None) -> str:
         matches = [s for s in storage if s.offset == offset and s.bits == arch.bits]
         if len(matches) != 1:
             raise ArchitectureLayoutError(f"control offset {offset} has no unique full-width storage")

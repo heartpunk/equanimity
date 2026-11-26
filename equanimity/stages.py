@@ -23,8 +23,12 @@ class Analysis[Q, R](Stage[Q, R]):
 @dataclass(frozen=True)
 class Invocation:
     stage: Stage[Any, Any]
-    request: Any
+    request: object
     parent: Invocation | None
+
+    def request_for[Q, R](self, kind: type[Stage[Q, R]]) -> Q:
+        assert isinstance(self.stage, kind)
+        return cast(Q, self.request)
 
     def nearest_parent(self, kind: type[Stage[Any, Any]]) -> Invocation | None:
         cur = self.parent
@@ -39,16 +43,16 @@ current: ContextVar[Invocation | None] = ContextVar("equanimity", default=None)
 
 
 @dataclass(frozen=True)
-class Rule:
-    stage: type[Stage[Any, Any]]
+class Rule[Q, R]:
+    stage: type[Stage[Q, R]]
     matches: Callable[[Invocation], bool]
-    around: Callable[[Callable[..., Any]], Callable[..., Any]]
+    around: Callable[[Callable[[Engine, Q], R]], Callable[[Engine, Q], R]]
 
 
 type BoundRun = Callable[[Engine, object], object]
 
 
-def wrap(next_run: BoundRun, rule: Rule) -> BoundRun:
+def wrap(next_run: BoundRun, rule: Rule[Any, Any]) -> BoundRun:
     advised = rule.around(next_run)
 
     def run(engine: Engine, request: object) -> object:
@@ -60,7 +64,7 @@ def wrap(next_run: BoundRun, rule: Rule) -> BoundRun:
 
 
 class Engine:
-    def __init__(self, stages: Iterable[Stage[Any, Any]], rules: tuple[Rule, ...]) -> None:
+    def __init__(self, stages: Iterable[Stage[Any, Any]], rules: tuple[Rule[Any, Any], ...]) -> None:
         # Profile is fixed for this engine. First registered advice is outermost.
         self._bound: dict[type[Stage[Any, Any]], tuple[Stage[Any, Any], BoundRun]] = {}
         self.backend_cache: dict[tuple[type, object], object] = {}  # confined to the worker's engine instance
