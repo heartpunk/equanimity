@@ -20,6 +20,7 @@ py_test(
     name = "conformance",
     srcs = glob(["tests/*.py"], exclude = ["tests/smoke.py"]),
     main = "tests/check.py",
+    data = glob(["tests/fixtures/**/*"]),
     imports = ["tests"],
     deps = [":equanimity"],
 )
