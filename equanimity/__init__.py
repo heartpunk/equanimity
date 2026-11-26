@@ -6,14 +6,14 @@ from dataclasses import dataclass
 from hashlib import sha256
 from threading import RLock
 from typing import Literal, cast, overload
-import angr
 from types import MappingProxyType
 from weakref import WeakKeyDictionary
 
+import angr
 from ayxg.expr import Declaration, TermSort, TypedExpr
 from ayxg.z3 import expr_from_z3, typed_conversion_cache
 
-from ._architecture import ArchitectureRecord
+from ._architecture import ArchitectureRecord, architecture_layout
 from ._binary_inventory import InventoryPolicy, PinnedBinary, exact_symbol_inventory_policy
 from ._cfgfast import MapRequest, MapImage, FastCFGRequest, CFGFastAnalysis, ControlFlow
 from ._cfg_blocks import instruction_index
@@ -92,9 +92,11 @@ def _result(family: InstructionOutcomeFamily, declarations: tuple[Declaration, .
 
 
 def _declarations(project: angr.Project) -> tuple[Declaration, ...]:
-    return tuple(Declaration(d.name, TermSort.array(cast(int, d.index_width), d.width)
-                                             if d.sort == "array" else TermSort.bv(d.width))
-                                 for d in canonical_declarations(project.arch))
+    return tuple(
+        Declaration(d.name, TermSort.array(cast(int, d.index_width), d.width)
+                    if d.sort == "array" else TermSort.bv(d.width))
+        for d in canonical_declarations(project.arch)
+    )
 
 
 class Equanimity:
@@ -124,7 +126,6 @@ class Equanimity:
             if expected != pinned.manifest["image_sha256"]:
                 raise ValueError("artifact changed while loading")
             declarations = _declarations(pinned.project)
-            from ._architecture import architecture_layout
             snapshot = None if request.provider_manifest else loaded_image_data(pinned.project)
             image = Image(deepcopy(pinned.manifest), declarations, architecture_layout(pinned.project.arch).to_data(),
                           snapshot, "equanimity-l0-amd64-cpl3-v1")
@@ -179,7 +180,6 @@ class FastEquanimity:
         self._sessions: WeakKeyDictionary[FastImage, _FastSession] = WeakKeyDictionary()
 
     def load(self, request: MapRequest) -> FastImage:
-        from ._architecture import architecture_layout
         with _backend_lock:
             project = self._engine.call(MapImage, request)
             regions = tuple((s.min_addr, s.max_addr + 1)

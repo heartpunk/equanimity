@@ -64,7 +64,7 @@ def _build_id(path: Path) -> str | None:
 
 
 def _debug_companion(artifact: Path, explicit: Path | None, store: Path | None) -> Path | None:
-    if explicit is None and store is None:
+    if explicit is None and (store is None or not (store / ".build-id").is_dir()):
         return None
     identity = _build_id(artifact)
     if explicit is None:

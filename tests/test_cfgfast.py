@@ -153,3 +153,64 @@ def test_relative_qemu_fixture(tmp_path: Path) -> None:
     assert node is not None
     assert set(flow.partial_targets(jump)) == set(targets)
     assert {n.addr for n in flow.graph.get_successors(node)} == set(targets)
+
+
+def test_external_object_identity_and_mapped_code(tmp_path: Path) -> None:
+    import json
+    from hashlib import sha256
+
+    main, library, spec = tmp_path / "main", tmp_path / "library", tmp_path / "objects.json"
+    write_fixture(main, [("main", 0, b"\xc3")])
+    write_fixture(library, [("library_fn", 0, bytes.fromhex("0f0b"))], base=0)
+    contents = bytearray(library.read_bytes())
+    contents[16:18] = (3).to_bytes(2, "little")
+    contents[24:32] = bytes(8)
+    library.write_bytes(contents)
+    record = {"path": str(library), "base_addr": 0x900000, "sha256": sha256(contents).hexdigest()}
+    spec.write_text(json.dumps([record]))
+    api = Equanimity.for_backend("cfgfast")
+    image = api.load(MapRequest(main, objects=spec))
+    flow = api.cfg(image)
+    assert flow.root == PC
+    assert flow.graph.get_any_node(0x901000) is not None
+    assert api.step(image, 0x901000).outcomes[0].fault_kind == "invalid_opcode"
+    record["sha256"] = "0" * 64
+    spec.write_text(json.dumps([record]))
+    with pytest.raises(ValueError, match="object hash mismatch"):
+        api.load(MapRequest(main, objects=spec))
+
+
+def test_cfg_runs_once_and_only_on_demand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from equanimity import ControlFlow, _profile
+    from equanimity._cfgfast import CFGFastAnalysis, FastCFGRequest
+    from equanimity.stages import Engine
+
+    def unexpected_inventory(*args: object, **kwargs: object) -> None:
+        pytest.fail("the fast backend invoked the comparison inventory")
+
+    original = CFGFastAnalysis.perform
+    calls = 0
+    def count(stage: CFGFastAnalysis, engine: Engine, request: FastCFGRequest) -> ControlFlow:
+        nonlocal calls
+        calls += 1
+        return original(stage, engine, request)
+
+    monkeypatch.setattr(_profile, "inventory_project", unexpected_inventory)
+    monkeypatch.setattr(CFGFastAnalysis, "perform", count)
+    path = tmp_path / "lazy"
+    write_fixture(path, [("entry", 0, bytes.fromhex("4801d8c3"))])
+    api = Equanimity.for_backend("cfgfast")
+    image = api.load(MapRequest(path))
+    step = api.step(image, PC)
+    from ayxg.z3 import declaration_variables, expr_to_z3
+    import z3
+    ctx = z3.Context()
+    variables = declaration_variables(image.declarations, ctx)
+    left, right = variables["rax"], variables["rbx"]
+    assert isinstance(left, z3.BitVecRef) and isinstance(right, z3.BitVecRef)
+    solver = z3.Solver(ctx=ctx)
+    solver.add(expr_to_z3(step.outcomes[0].updates["rax"], variables, ctx) != left + right)
+    assert solver.check() == z3.unsat
+    assert calls == 0
+    assert api.cfg(image) is api.cfg(image)
+    assert calls == 1
