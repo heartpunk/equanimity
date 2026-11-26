@@ -30,7 +30,10 @@ py_test(
     data = glob(["tests/fixtures/**/*"]),
     imports = ["tests"],
     main = "tests/check.py",
-    deps = [":equanimity"],
+    deps = [
+        ":equanimity",
+        "@equanimity_runtime//:test_extras",
+    ],
 )
 
 filegroup(
@@ -52,7 +55,10 @@ py_test(
     ],
     legacy_create_init = False,
     main = "tools/typecheck.py",
-    deps = ["@equanimity_runtime//:extras"],
+    deps = [
+        "@equanimity_runtime//:extras",
+        "@equanimity_runtime//:test_extras",
+    ],
 )
 
 test_suite(
