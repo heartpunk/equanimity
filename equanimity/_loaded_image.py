@@ -6,6 +6,8 @@ from pathlib import Path
 from ._records import LoadedImage, ObjectRecord, RelocationRecord, Segment, SkippedRelocation, UndefinedBytes
 from cle.backends.backend import Backend
 from elftools.elf.elffile import ELFFile
+from elftools.elf.sections import NoteSection
+from elftools.elf.segments import NoteSegment
 from elftools.elf.relocation import RelocationSection
 from cle.backends.elf.relocation import ALL_RELOCATIONS
 import angr
@@ -38,7 +40,34 @@ def relocation_write_size(reloc: Relocation) -> int:
     raise ValueError(f'unsupported relocation write extent: {type(reloc).__name__}')
 
 
-def load_object_set(artifact: Path, specification: Path | None = None) -> angr.Project:
+def _build_id(path: Path) -> str | None:
+    with path.open("rb") as stream:
+        elf = ELFFile(stream)
+        for region in (*elf.iter_sections(), *elf.iter_segments()):
+            if isinstance(region, (NoteSection, NoteSegment)):
+                for note in region.iter_notes():
+                    if note.n_name == "GNU" and note.n_type == "NT_GNU_BUILD_ID":
+                        return bytes(note.n_descdata).hex()
+    return None
+
+
+def _debug_companion(artifact: Path, explicit: Path | None, store: Path | None) -> Path | None:
+    if explicit is None and store is None:
+        return None
+    identity = _build_id(artifact)
+    if explicit is None:
+        if store is None or not identity:
+            return None
+        explicit = store / ".build-id" / identity[:2] / (identity[2:] + ".debug")
+        if not explicit.is_file():
+            return None
+    if not identity or _build_id(explicit) != identity:
+        raise ValueError(f"debug companion build ID mismatch: {explicit}")
+    return explicit
+
+
+def load_object_set(artifact: Path, specification: Path | None = None, *,
+                    debug_symbols: Path | None = None, debug_store: Path | None = None) -> angr.Project:
     """No dependency searching or SimProcedure substitution; exact object set."""
     objects = json.loads(specification.read_text()) if specification else []
     paths: list[str] = []
@@ -51,8 +80,10 @@ def load_object_set(artifact: Path, specification: Path | None = None) -> angr.P
             raise ValueError(f"duplicate object in specification: {path}")
         paths.append(str(path))
         options[str(path)] = {'base_addr': record['base_addr']}
+    companion = _debug_companion(artifact, debug_symbols, debug_store)
     project = angr.Project(str(artifact), auto_load_libs=False,
-        use_sim_procedures=False, load_options={'force_load_libs': paths, 'lib_opts': options})
+        use_sim_procedures=False, load_options={'force_load_libs': paths, 'lib_opts': options,
+            'main_opts': {'debug_symbols': str(companion)} if companion else {}, 'load_debug_info': False})
     actual = {str(Path(obj.binary).resolve()) for obj in project.loader.all_objects
               if getattr(obj, 'binary', None) and Path(obj.binary).is_file()}
     expected = {str(artifact.resolve()), *paths}

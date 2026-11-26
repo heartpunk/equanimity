@@ -36,7 +36,7 @@ class LoadRequest:
 
 @dataclass(frozen=True)
 class At:
-    image: PinnedBinary
+    project: _angr.Project
     pc: int
 
 
@@ -71,7 +71,7 @@ class Load(RuntimePhase[LoadRequest, PinnedBinary]):
 class FreshState(Stage[AttemptRequest, AMD64State]):
     def perform(self, engine: Engine, q: AttemptRequest) -> AMD64State:
         return fresh_instruction_state(
-            q.site.image.project, q.site.pc, selector_assignments=dict(q.selectors),
+            q.site.project, q.site.pc, selector_assignments=dict(q.selectors),
         )
 
 
@@ -84,7 +84,7 @@ class AngrAttempt(Stage[AttemptRequest, tuple[AMD64State, ...]]):
     def perform(self, engine: Engine, q: AttemptRequest) -> tuple[AMD64State, ...]:
         pre = engine.call(FreshState, q)
         vex = engine.call(SelectVexEngine, q)
-        return angr_successors_checked(q.site.image.project, pre, q.site.pc, vex)
+        return angr_successors_checked(q.site.project, pre, q.site.pc, vex)
 
 
 @dataclass(frozen=True)
@@ -116,7 +116,7 @@ class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
 class Step(RuntimePhase[At, InstructionOutcomeFamily]):
     def perform(self, engine: Engine, q: At) -> InstructionOutcomeFamily:
         pc = _u64(q.pc, "source")
-        block = q.image.project.factory.block(pc, num_inst=1)
+        block = q.project.factory.block(pc, num_inst=1)
         return engine.call(ExecuteLifted, Lifted(q, block))
 
 
@@ -191,7 +191,7 @@ def under_psadbw(frame: Invocation) -> bool:
 @Aspect
 def recover_dispatch(engine: Engine, q: HintRequest) -> Advice[tuple[int, ...]]:
     def summarize(address: int) -> InstructionOutcomeFamily:
-        return engine.call(Step, At(q.image, address))
+        return engine.call(Step, At(q.image.project, address))
 
     found = recover_block_dispatch(
         q.image, list(q.instructions), summarize=summarize,
@@ -201,7 +201,7 @@ def recover_dispatch(engine: Engine, q: HintRequest) -> Advice[tuple[int, ...]]:
 
 @Aspect
 def use_psadbw_engine(engine: Engine, q: AttemptRequest) -> Advice[_PsadbwEngine | None]:
-    project = q.site.image.project
+    project = q.site.project
     key = (_PsadbwEngine, project)
     if key not in engine.backend_cache:
         engine.backend_cache[key] = _PsadbwEngine(project)

@@ -5,7 +5,8 @@ from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from threading import RLock
-from typing import cast
+from typing import Literal, cast, overload
+import angr
 from types import MappingProxyType
 from weakref import WeakKeyDictionary
 
@@ -14,6 +15,7 @@ from ayxg.z3 import expr_from_z3, typed_conversion_cache
 
 from ._architecture import ArchitectureRecord
 from ._binary_inventory import InventoryPolicy, PinnedBinary, exact_symbol_inventory_policy
+from ._cfgfast import MapRequest, MapImage, FastCFGRequest, CFGFastAnalysis, ControlFlow
 from ._cfg_blocks import instruction_index
 from ._loaded_image import loaded_image_data
 from ._profile import (
@@ -27,7 +29,7 @@ from .results import Catalog, Occurrence, Outcome, StepResult, Write
 from .stages import Engine
 
 __all__ = ["Equanimity", "LoadRequest", "Image", "InventoryPolicy", "exact_symbol_inventory_policy",
-           "Catalog", "Occurrence", "Outcome", "StepResult", "Write"]
+           "MapRequest", "FastImage", "FastEquanimity", "ControlFlow", "Catalog", "Occurrence", "Outcome", "StepResult", "Write"]
 
 
 @dataclass(frozen=True, eq=False)
@@ -89,7 +91,27 @@ def _result(family: InstructionOutcomeFamily, declarations: tuple[Declaration, .
         return StepResult(family.source, expr_from_z3(family.source_guard), tuple(outcomes))
 
 
+def _declarations(project: angr.Project) -> tuple[Declaration, ...]:
+    return tuple(Declaration(d.name, TermSort.array(cast(int, d.index_width), d.width)
+                                             if d.sort == "array" else TermSort.bv(d.width))
+                                 for d in canonical_declarations(project.arch))
+
+
 class Equanimity:
+    @staticmethod
+    @overload
+    def for_backend(backend: Literal["bullshit"]) -> Equanimity: ...
+    @staticmethod
+    @overload
+    def for_backend(backend: Literal["cfgfast"]) -> FastEquanimity: ...
+    @staticmethod
+    def for_backend(backend: Literal["bullshit", "cfgfast"]) -> Equanimity | FastEquanimity:
+        if backend == "cfgfast":
+            return FastEquanimity()
+        if backend == "bullshit":
+            return Equanimity()
+        raise ValueError(f"unknown CFG backend: {backend}")
+
     def __init__(self) -> None:
         self._engine = Engine((Load(), CFGAnalysis(), DispatchHints(), Step(), ExecuteLifted(),
                                AngrAttempt(), AttemptFailed(), FreshState(), SelectVexEngine()), V0_RULES)
@@ -101,9 +123,7 @@ class Equanimity:
             pinned = self._engine.call(Load, request)
             if expected != pinned.manifest["image_sha256"]:
                 raise ValueError("artifact changed while loading")
-            declarations = tuple(Declaration(d.name, TermSort.array(cast(int, d.index_width), d.width)
-                                             if d.sort == "array" else TermSort.bv(d.width))
-                                 for d in canonical_declarations(pinned.project.arch))
+            declarations = _declarations(pinned.project)
             from ._architecture import architecture_layout
             snapshot = None if request.provider_manifest else loaded_image_data(pinned.project)
             image = Image(deepcopy(pinned.manifest), declarations, architecture_layout(pinned.project.arch).to_data(),
@@ -136,5 +156,52 @@ class Equanimity:
             assert session.sites is not None
             if type(occurrence) is not Occurrence or session.sites.get(occurrence.static_occurrence_id) != occurrence:
                 raise ValueError("occurrence differs from the checked inventory")
-            family = self._engine.call(Step, At(session.pinned, occurrence.canonical_address))
+            family = self._engine.call(Step, At(session.pinned.project, occurrence.canonical_address))
+            return _result(family, image.declarations)
+
+@dataclass(frozen=True, eq=False)
+class FastImage:
+    declarations: tuple[Declaration, ...]
+    architecture: ArchitectureRecord
+
+
+@dataclass
+class _FastSession:
+    project: angr.Project
+    regions: tuple[tuple[int, int], ...]
+    flow: ControlFlow | None = None
+
+
+class FastEquanimity:
+    def __init__(self) -> None:
+        self._engine = Engine((MapImage(), CFGFastAnalysis(), Step(), ExecuteLifted(),
+                               AngrAttempt(), AttemptFailed(), FreshState(), SelectVexEngine()), V0_RULES)
+        self._sessions: WeakKeyDictionary[FastImage, _FastSession] = WeakKeyDictionary()
+
+    def load(self, request: MapRequest) -> FastImage:
+        from ._architecture import architecture_layout
+        with _backend_lock:
+            project = self._engine.call(MapImage, request)
+            regions = tuple((s.min_addr, s.max_addr + 1)
+                            for obj in project.loader.all_elf_objects
+                            for s in obj.segments if s.is_executable and s.memsize)
+            image = FastImage(_declarations(project), architecture_layout(project.arch).to_data())
+            self._sessions[image] = _FastSession(project, regions)
+            return image
+
+    def _session(self, image: FastImage) -> _FastSession:
+        if image not in self._sessions:
+            raise ValueError("unknown image handle")
+        return self._sessions[image]
+
+    def cfg(self, image: FastImage) -> ControlFlow:
+        with _backend_lock:
+            session = self._session(image)
+            if session.flow is None:
+                session.flow = self._engine.call(CFGFastAnalysis, FastCFGRequest(session.project, session.regions))
+            return session.flow
+
+    def step(self, image: FastImage, pc: int) -> StepResult:
+        with _backend_lock:
+            family = self._engine.call(Step, At(self._session(image).project, pc))
             return _result(family, image.declarations)
