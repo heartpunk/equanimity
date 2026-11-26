@@ -81,6 +81,14 @@ def test_open_call_stack_return_and_target(tmp_path, code):
     site = cfg.occurrences[0]
     following = site.canonical_address + size
     target = v["rax"] if size == 2 else following + 0x2000
+    if code == "e800200000":
+        root = cfg.graph["roots"]["_fixture"]
+        call, = root["calls"]
+        assert (call["address"], call["kind"], call["target"]) == (site.canonical_address, "open", target)
+        block, = root["blocks"]
+        assert block["address"] + block["size"] == following == root["address"] + root["size"]
+        assert block["successors"] == []
+
     def decode(expr):
         return expr_to_z3(expr, v, ctx)
     prove(decode(outcome.target) == target)

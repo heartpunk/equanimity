@@ -4,6 +4,25 @@ from aspectlib import Aspect, Proceed
 from equanimity.stages import Engine, Rule, Stage, current
 
 
+def test_ambiguous_register_offset_is_rejected_without_constraining_state():
+    import angr
+    from angr import claripy
+    from equanimity._state import Amd64AdapterError, _concretize_unique_register_read_offset
+
+    project = angr.load_shellcode(b"\x90", arch="amd64", load_address=0x400000)
+    state = project.factory.blank_state(addr=0x400000)
+    state.globals["_eq_capture_selectors"] = True
+    offset = claripy.BVS("unconstrained_offset", 32, explicit_name=True)
+    state.inspect.attrs.reg_read_offset = offset
+    before = tuple(state.solver.constraints)
+
+    with pytest.raises(Amd64AdapterError, match="cannot identify selector domain"):
+        _concretize_unique_register_read_offset(state)
+
+    assert state.inspect.attrs.reg_read_offset is offset
+    assert tuple(state.solver.constraints) == before
+
+
 def test_nested_advice_and_restoration():
     seen = []
 
