@@ -52,6 +52,9 @@ def test_indirect_table(tmp_path: Path, relative: bool, sized: bool) -> None:
     image = api.load(MapRequest(path))
     flow = api.cfg(image)
     jump = PC + (sum(sizes[:3]) if relative else sizes[0])
+    expected = {first, second} if sized else (set() if relative else {first})
+    assert set(flow.partial_targets(jump)) == expected
+    assert flow.partial_targets(jump - 1) == ()
     assert flow.root == PC
     assert api.step(image, jump).outcomes[0].target_value is None
     assert flow.graph.get_any_node(PC) is not None
@@ -100,3 +103,53 @@ def test_library_without_entry(tmp_path: Path) -> None:
     flow = api.cfg(api.load(MapRequest(path)))
     assert flow.root is None
     assert flow.graph.get_any_node(PC) is not None
+
+
+def test_direct_call_and_cli(tmp_path: Path) -> None:
+    import json
+    import os
+    import subprocess
+
+    path = tmp_path / "call"
+    write_fixture(path, [("caller", 0, bytes.fromhex("e80b000000c3")), ("callee", 16, b"\xc3")])
+    api = Equanimity.for_backend("cfgfast")
+    image = api.load(MapRequest(path))
+    graph = api.cfg(image).graph
+    caller = graph.get_any_node(PC)
+    assert caller is not None
+    assert PC + 16 in {node.addr for node in graph.get_successors(caller)}
+    target, = api.step(image, PC).outcomes
+    assert (target.jumpkind, target.target_value) == ("Ijk_Call", PC + 16)
+    cli = Path(os.environ["TEST_SRCDIR"]) / os.environ["TEST_WORKSPACE"] / "cfg"
+    for backend, extra in (("cfgfast", []), ("bullshit", ["--comparison-symbol", "caller"])):
+        output = subprocess.check_output([cli, f"--cfg-backend={backend}", *extra, path])
+        record = json.loads(output)
+        assert record["backend"] == backend
+        if backend == "cfgfast":
+            assert record["root"] == PC
+        else:
+            assert "caller" in record["roots"]
+
+
+def test_relative_qemu_fixture(tmp_path: Path) -> None:
+    import json
+    data = json.loads((Path(__file__).parent / "fixtures/qemu-11.1.2-relative-dispatch/fixture.json").read_text())
+    entry, targets = data["entry"], data["targets"]
+    code = bytearray(b"\x90" * (max(targets) - entry + 1))
+    original = bytes.fromhex(data["code_hex"])
+    code[:len(original)] = original
+    for target in targets:
+        code[target-entry] = 0xc3
+    path = tmp_path / "qemu-table"
+    write_fixture(path, [("dispatch", entry % 4096, code)], base=(entry & ~4095) - 4096,
+                  extra=bytes(data["table"]-entry-len(code)) + bytes.fromhex(data["table_hex"]))
+    api = Equanimity.for_backend("cfgfast")
+    image = api.load(MapRequest(path))
+    flow = api.cfg(image)
+    assert flow.root == entry & ~4095  # The fixture ELF starts before its named function.
+    jump = entry + len(original) - 2
+    assert api.step(image, jump).outcomes[0].target_value is None
+    node = flow.graph.get_any_node(jump, anyaddr=True)
+    assert node is not None
+    assert set(flow.partial_targets(jump)) == set(targets)
+    assert {n.addr for n in flow.graph.get_successors(node)} == set(targets)

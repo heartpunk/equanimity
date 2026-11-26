@@ -1,6 +1,7 @@
 """Stock CFGFast stages over the original mapped ELF objects."""
 from dataclasses import dataclass
 from pathlib import Path
+from ._tables import sized_table_targets
 
 import angr
 from angr.analyses.cfg.cfg_fast import CFGFast
@@ -33,6 +34,27 @@ class FastCFGRequest:
 class ControlFlow:
     _cfg: CFGFast
     root: int | None
+
+    def partial_targets(self, branch: int) -> tuple[int, ...]:
+        """Candidate destinations at this branch; their union need not be exhaustive."""
+        node = self.graph.get_any_node(branch, anyaddr=True)
+        if node is None:
+            return ()
+        jump = self._cfg.indirect_jumps.get(node.addr)
+        if jump is None or jump.ins_addr != branch:
+            return ()
+        targets = set[int](jump.resolved_targets)
+        if jump.jumpkind == "Ijk_Boring" and node.size:
+            project = self._cfg.project
+            obj = project.loader.find_object_containing(branch)
+            if obj is not None:
+                block = project.factory.block(node.addr, size=node.size)
+                instructions = [insn.insn for insn in block.capstone.insns]
+                def executable(pc: int) -> bool:
+                    segment = project.loader.find_segment_containing(pc)
+                    return segment is not None and bool(segment.is_executable)
+                targets.update(sized_table_targets(project, obj, instructions, executable).get(branch, ()))
+        return tuple(sorted(targets))
 
     @property
     def graph(self) -> CFGModel:
