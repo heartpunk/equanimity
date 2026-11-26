@@ -30,9 +30,9 @@
         };
       in {
         default = baseShell;
-      } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+      } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         debuginfod = baseShell.overrideAttrs (_: {
-          EQUANIMITY_LIBDEBUGINFOD = "${pkgs.elfutils}/lib/libdebuginfod.so.1";
+          EQUANIMITY_LIBDEBUGINFOD = "${pkgs.elfutils.out}/lib/libdebuginfod.so.1";
         });
       });
   };
