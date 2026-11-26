@@ -68,8 +68,16 @@ class CFGFastAnalysis(Analysis[FastCFGRequest, ControlFlow]):
         # CLE rebases e_entry even when the ELF header specifies zero.
         linked_entry = entry - obj.mapped_base + obj.linked_base
         root = entry if linked_entry and any(lo <= entry < hi for lo, hi in q.regions) else None
+        # CFGBase._load_func_addrs_from_symbols in the pinned angr reads only
+        # the main object's symbols. Other ELF objects came from the checked
+        # object manifest. Seed only defined function symbols in executable memory.
+        companion_starts = {
+            symbol.rebased_addr for companion in q.project.loader.all_elf_objects if companion is not obj
+            for symbol in companion.symbols if symbol.is_function and not symbol.is_import
+            and any(s.is_executable and s.contains_addr(symbol.rebased_addr) for s in companion.segments)
+        }
         recovered = q.project.analyses.CFGFast(
-            regions=list(q.regions), start_at_entry=root is not None, symbols=True,
+            function_starts=sorted(companion_starts), regions=list(q.regions), start_at_entry=root is not None, symbols=True,
             function_prologues=False, force_complete_scan=False, force_smart_scan=False,
         )
         return ControlFlow(recovered, root)

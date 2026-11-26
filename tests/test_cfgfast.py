@@ -161,7 +161,7 @@ def test_external_object_identity_and_mapped_code(tmp_path: Path) -> None:
 
     main, library, spec = tmp_path / "main", tmp_path / "library", tmp_path / "objects.json"
     write_fixture(main, [("main", 0, b"\xc3")])
-    write_fixture(library, [("library_fn", 0, bytes.fromhex("0f0b"))], base=0)
+    write_fixture(library, [("library_fn", 0, bytes.fromhex("4801d8c30f0b"))], base=0)
     contents = bytearray(library.read_bytes())
     contents[16:18] = (3).to_bytes(2, "little")
     contents[24:32] = bytes(8)
@@ -173,7 +173,8 @@ def test_external_object_identity_and_mapped_code(tmp_path: Path) -> None:
     flow = api.cfg(image)
     assert flow.root == PC
     assert flow.graph.get_any_node(0x901000) is not None
-    assert api.step(image, 0x901000).outcomes[0].fault_kind == "invalid_opcode"
+    assert api.step(image, 0x901000).outcomes[0].target_value == 0x901003
+    assert api.step(image, 0x901004).outcomes[0].fault_kind == "invalid_opcode"
     record["sha256"] = "0" * 64
     spec.write_text(json.dumps([record]))
     with pytest.raises(ValueError, match="object hash mismatch"):
