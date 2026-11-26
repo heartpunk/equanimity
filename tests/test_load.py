@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+from equanimity._records import LoadedImage, ObjectRecord
 import hashlib
 import json
 import struct
@@ -8,11 +12,13 @@ from pathlib import Path
 from equanimity import Equanimity, LoadRequest, exact_symbol_inventory_policy
 
 
-def load(path, specification=None):
-    return Equanimity().load(LoadRequest(path, exact_symbol_inventory_policy(("fixture",)), specification)).loaded_image
+def load(path: Path, specification: Path | None=None) -> LoadedImage:
+    snapshot = Equanimity().load(LoadRequest(path, exact_symbol_inventory_policy(("fixture",)), specification)).loaded_image
+    assert snapshot is not None
+    return snapshot
 
 
-def elf_fixture(path, relocations=()):
+def elf_fixture(path: Path, relocations: Sequence[tuple[int, int, int, int]]=()) -> None:
     """ET_DYN with one load segment, explicit sections, and dynamic relocations.
 
     Relocations are (offset within data, ELF type, symbol index, addend).
@@ -99,7 +105,7 @@ def elf_fixture(path, relocations=()):
 
 
 class LoadedImageSemantics(unittest.TestCase):
-    def check_masks(self, image, base, expected):
+    def check_masks(self, image: LoadedImage, base: int, expected: list[tuple[int, int, str]]) -> ObjectRecord:
         self.assertTrue(image["undefined_bytes_override_segment_bytes"])
         self.assertTrue(image["unresolved_relocations_are_open"])
         self.assertTrue(image["initialization_only"])
@@ -119,7 +125,7 @@ class LoadedImageSemantics(unittest.TestCase):
         self.assertEqual(unknown, wanted, "exact byte mask")
         return obj
 
-    def test_real_elf_unresolved_and_pending_extents(self):
+    def test_real_elf_unresolved_and_pending_extents(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "relocations.so"
             # PC32=4, absolute=8, IRELATIVE pending resolver=8, TLSDESC=16.
@@ -188,7 +194,7 @@ class LoadedImageSemantics(unittest.TestCase):
                 rejected_masks += 1
             self.assertEqual(rejected_masks, 2, "all mask corruption controls ran")
 
-    def test_exact_objects_and_hash_rejection(self):
+    def test_exact_objects_and_hash_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             entry, library, spec = (
@@ -222,7 +228,7 @@ class LoadedImageSemantics(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "object hash mismatch"):
                 load(entry, spec)
 
-    def test_unknown_elf_relocation_fails_closed(self):
+    def test_unknown_elf_relocation_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "unsupported.so"
             elf_fixture(path, ((0, 999, 1, 0),))

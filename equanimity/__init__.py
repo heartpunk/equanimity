@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from threading import RLock
+from typing import cast
 from types import MappingProxyType
 from weakref import WeakKeyDictionary
 
@@ -19,6 +20,8 @@ from ._profile import (
     FreshState, Load, LoadRequest, SelectVexEngine, Step, V0_RULES,
 )
 from ._state import canonical_declarations
+from ._records import Inventory, LoadedImage, Graph
+from ._state import InstructionOutcomeFamily
 from .results import Catalog, Occurrence, Outcome, StepResult, Write
 from .stages import Engine
 
@@ -28,10 +31,10 @@ __all__ = ["Equanimity", "LoadRequest", "Image", "InventoryPolicy", "exact_symbo
 
 @dataclass(frozen=True, eq=False)
 class Image:
-    manifest: dict
+    manifest: Inventory
     declarations: tuple[Declaration, ...]
-    architecture: dict
-    loaded_image: dict | None
+    architecture: dict[str, object]
+    loaded_image: LoadedImage | None
     profile: str
 
 
@@ -46,9 +49,9 @@ class _Session:
 _backend_lock = RLock()
 
 
-def _catalog(pinned, graph):
+def _catalog(pinned: PinnedBinary, graph: Graph) -> Catalog:
     records = instruction_index(block for root in graph["roots"].values() for block in root["blocks"])
-    owners = {}
+    owners: dict[int, set[str]] = {}
     for name, root in graph["roots"].items():
         for address in instruction_index(root["blocks"]):
             owners.setdefault(address, set()).add(name)
@@ -70,7 +73,7 @@ def _catalog(pinned, graph):
     return Catalog(graph, tuple(occurrences))
 
 
-def _result(family, declarations):
+def _result(family: InstructionOutcomeFamily, declarations: tuple[Declaration, ...]) -> StepResult:
     with typed_conversion_cache():
         outcomes = []
         for item in family.outcomes:
@@ -86,10 +89,10 @@ def _result(family, declarations):
 
 
 class Equanimity:
-    def __init__(self):
+    def __init__(self) -> None:
         self._engine = Engine((Load(), CFGAnalysis(), DispatchHints(), Step(), ExecuteLifted(),
                                AngrAttempt(), AttemptFailed(), FreshState(), SelectVexEngine()), V0_RULES)
-        self._sessions = WeakKeyDictionary()
+        self._sessions: WeakKeyDictionary[Image, _Session] = WeakKeyDictionary()
 
     def load(self, request: LoadRequest) -> Image:
         with _backend_lock:
@@ -97,7 +100,7 @@ class Equanimity:
             pinned = self._engine.call(Load, request)
             if expected != pinned.manifest["image_sha256"]:
                 raise ValueError("artifact changed while loading")
-            declarations = tuple(Declaration(d.name, TermSort.array(d.index_width, d.width)
+            declarations = tuple(Declaration(d.name, TermSort.array(cast(int, d.index_width), d.width)
                                              if d.sort == "array" else TermSort.bv(d.width))
                                  for d in canonical_declarations(pinned.project.arch))
             from ._architecture import architecture_layout
@@ -107,12 +110,12 @@ class Equanimity:
             self._sessions[image] = _Session(pinned)
             return image
 
-    def _session(self, image):
+    def _session(self, image: Image) -> _Session:
         if image not in self._sessions:
             raise ValueError("unknown image handle")
         return self._sessions[image]
 
-    def _discover(self, session):
+    def _discover(self, session: _Session) -> Catalog:
         if session.catalog is None:
             graph = self._engine.call(CFGAnalysis, CFGRequest(session.pinned))
             catalog = _catalog(session.pinned, graph)
@@ -129,6 +132,7 @@ class Equanimity:
         with _backend_lock:
             session = self._session(image)
             self._discover(session)
+            assert session.sites is not None
             if type(occurrence) is not Occurrence or session.sites.get(occurrence.static_occurrence_id) != occurrence:
                 raise ValueError("occurrence differs from the checked inventory")
             family = self._engine.call(Step, At(session.pinned, occurrence.canonical_address))

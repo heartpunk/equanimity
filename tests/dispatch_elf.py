@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+from pathlib import Path
 import struct
 
 BASE = 0x400000
@@ -5,7 +8,7 @@ ENTRY = BASE + 0x1000
 EXTERNAL = 0x70000000
 
 
-def write_fixture(path, relative=False, sized=True, shared=False, table_before=False, prefixed=False):
+def write_fixture(path: Path, relative: bool=False, sized: bool=True, shared: bool=False, table_before: bool=False, prefixed: bool=False) -> tuple[bytes, list[int], int, int]:
     table_offset = 0x800 if table_before else 0x1100
     table = BASE + table_offset
     lea = b'\x48\x8d\x15' + struct.pack('<i', table - (ENTRY + 7))

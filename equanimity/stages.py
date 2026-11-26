@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, cast
@@ -45,10 +45,13 @@ class Rule:
     around: Callable[[Callable[..., Any]], Callable[..., Any]]
 
 
-def wrap(next_run, rule):
+type BoundRun = Callable[[Engine, object], object]
+
+
+def wrap(next_run: BoundRun, rule: Rule) -> BoundRun:
     advised = rule.around(next_run)
 
-    def run(engine, request):
+    def run(engine: Engine, request: object) -> object:
         here = current.get()
         assert here is not None
         return (advised if rule.matches(here) else next_run)(engine, request)
@@ -57,15 +60,15 @@ def wrap(next_run, rule):
 
 
 class Engine:
-    def __init__(self, stages, rules):
+    def __init__(self, stages: Iterable[Stage[Any, Any]], rules: tuple[Rule, ...]) -> None:
         # Profile is fixed for this engine. First registered advice is outermost.
-        self._bound = {}
-        self.backend_cache = {}  # confined to the worker's engine instance
+        self._bound: dict[type[Stage[Any, Any]], tuple[Stage[Any, Any], BoundRun]] = {}
+        self.backend_cache: dict[tuple[type, object], object] = {}  # confined to the worker's engine instance
         for stage in stages:
             kind = type(stage)
             if kind in self._bound:
                 raise ValueError(f"duplicate stage class: {kind}")
-            run = stage.run
+            run: BoundRun = stage.run
             for rule in reversed(rules):
                 if isinstance(stage, rule.stage):
                     run = wrap(run, rule)

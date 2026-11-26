@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections import Counter
 from itertools import pairwise
-from typing import Any
+from collections.abc import Iterable
+from ._records import Block, Call, Graph, Hints, Instruction, RawCall, RecoveredJump, Root, RootCFG
 
 import capstone
 import pyvex
@@ -28,7 +29,7 @@ def _region_end(regions: tuple[tuple[int, int], ...], address: int) -> int | Non
 
 def _instruction_records(
     pinned: PinnedBinary, block_address: int, block_size: int
-) -> list[dict[str, Any]]:
+) -> list[Instruction]:
     code = pinned.project.loader.memory.load(block_address, block_size)
     decoded = list(
         pinned.project.arch.capstone.disasm(code, block_address)
@@ -59,7 +60,7 @@ def _validate_block_partition(
     root_name: str,
     entry: int,
     extent_end: int,
-    blocks: list[dict[str, Any]],
+    blocks: list[Block],
 ) -> None:
     try:
         validate_block_partition(
@@ -73,19 +74,19 @@ def _validate_block_partition(
 
 
 def _resolve_call_target(
-    target: int,
+    target: int | None,
     *,
     root_at_address: dict[int, str],
     primitive_at_address: dict[int, str],
 ) -> tuple[str, str]:
-    if target in root_at_address:
+    if target is not None and target in root_at_address:
         return ("direct-local", root_at_address[target])
-    if target in primitive_at_address:
+    if target is not None and target in primitive_at_address:
         return ("modeled-primitive", primitive_at_address[target])
     return ("open", "indirect" if target is None else f"address:{target:#x}")
 
 
-def _constant_target(expression: Any) -> int | None:
+def _constant_target(expression: object) -> int | None:
     if hasattr(expression, "con") and hasattr(expression.con, "value"):
         return int(expression.con.value)
     if hasattr(expression, "value"):
@@ -94,11 +95,11 @@ def _constant_target(expression: Any) -> int | None:
 
 
 def _partition_discovered_blocks(
-    blocks: list[dict[str, Any]], stop_points: set[int]
-) -> list[dict[str, Any]]:
+    blocks: list[Block], stop_points: set[int]
+) -> list[Block]:
     """Split new boundaries and share identical suffixes reached by VEX splits."""
     boundaries = stop_points | {record["address"] for record in blocks}
-    partitioned: dict[int, dict[str, Any]] = {}
+    partitioned: dict[int, Block] = {}
     for record in blocks:
         records = record["instructions"]
         cuts = [0] + [index for index, item in enumerate(records)
@@ -124,7 +125,7 @@ def _partition_discovered_blocks(
 
 
 def _assign_discovered_call_blocks(
-    blocks: list[dict[str, Any]], calls: Any
+    blocks: list[Block], calls: Iterable[RawCall]
 ) -> None:
     """Assign calls to the first block containing their instruction."""
     for call in calls:
@@ -135,7 +136,7 @@ def _assign_discovered_call_blocks(
 
 
 def _is_amd64_pause_yield(
-    arch_name: str, jumpkind: str, instructions: list[dict[str, Any]],
+    arch_name: str, jumpkind: str | None, instructions: list[Instruction],
     block_end: int, target: int | None,
 ) -> bool:
     """Recognize only VEX's normal fallthrough after the x86 PAUSE hint."""
@@ -155,7 +156,7 @@ def _recover_relative_jump_tables(
     pinned: PinnedBinary,
     *,
     root_name: str,
-    root: dict[str, Any],
+    root: Root,
 ) -> dict[int, list[int]]:
     """Resolve only the pinned Rust relative-offset jump-table idiom."""
 
@@ -288,7 +289,7 @@ def _recover_relative_jump_tables(
 
 
 def _recover_open_jump_tables(
-    pinned: PinnedBinary, *, root: dict[str, Any]
+    pinned: PinnedBinary, *, root: Root
 ) -> dict[int, list[int]]:
     """Seed discovery from sized ELF data objects, without claiming closure.
 
@@ -305,6 +306,7 @@ def _recover_open_jump_tables(
     instructions = decode_regions(pinned.project, root)
     boundaries = {item.address for item in instructions}
     obj = pinned.project.loader.find_object_containing(entry)
+    assert obj is not None
     objects: dict[int, set[int]] = {}
     for symbol in obj.symbols:
         if (symbol.size > 0 and not symbol.is_import
@@ -394,10 +396,10 @@ def _walk_function(
     pinned: PinnedBinary,
     *,
     root_name: str,
-    root: dict[str, Any],
+    root: Root,
     jump_tables: dict[int, list[int]],
-    dispatch_hints,
-) -> tuple[list[dict[str, Any]], list[dict[str, int]], set[int]]:
+    dispatch_hints: Hints,
+) -> tuple[list[Block], list[RawCall], set[int]]:
     """BFS one symbol-fenced function using VEX static control flow."""
 
     entry = root["address"]
@@ -405,8 +407,8 @@ def _walk_function(
     regions = code_regions(root)
     queue = [entry]
     seen: set[int] = set()
-    blocks: list[dict[str, Any]] = []
-    calls_by_address: dict[int, dict[str, int]] = {}
+    blocks: list[Block] = []
+    calls_by_address: dict[int, RawCall] = {}
     walked_indirect_sites: set[int] = set()
     discovered_stop_points: set[int] = set()
 
@@ -522,7 +524,7 @@ def _walk_function(
                     f"{root_name}: encoded and VEX call targets disagree "
                     f"at {call_instruction['address']:#x}"
                 )
-            call_record = {
+            call_record: RawCall = {
                 "address": call_instruction["address"],
                 "block": block_address,
                 "target": target,
@@ -582,12 +584,12 @@ def _walk_function(
                         discovered_stop_points.update(local_targets)
                         # Already decoded instruction streams will be split
                         # below; do not decode their suffixes a second time.
-                        decoded = {item["address"] for item in instructions}
-                        decoded.update(
+                        decoded_addresses = {item["address"] for item in instructions}
+                        decoded_addresses.update(
                             item["address"] for previous in blocks
                             for item in previous["instructions"]
                         )
-                        seen.update(local_targets & decoded)
+                        seen.update(local_targets & decoded_addresses)
                 if site not in jump_tables and not pinned.manifest.get("open_transfers"):
                     raise InventoryError(
                         f"{root_name}: undeclared indirect jump at {site:#x}"
@@ -613,7 +615,7 @@ def _walk_function(
                 f"{block_address:#x}"
             )
 
-        record = {
+        record: Block = {
             "address": block_address,
             "instructions": instructions,
             "size": decoded_size,
@@ -640,7 +642,7 @@ def _walk_function(
     return blocks, calls, walked_indirect_sites
 
 
-def build_static_cfg(pinned: PinnedBinary, *, dispatch_hints) -> dict[str, Any]:
+def build_static_cfg(pinned: PinnedBinary, *, dispatch_hints: Hints) -> Graph:
     """Recover and reconcile the rooted CFG using the sole loaded project."""
 
     roots = pinned.manifest["roots"]
@@ -657,9 +659,9 @@ def build_static_cfg(pinned: PinnedBinary, *, dispatch_hints) -> dict[str, Any]:
         ].items()
     }
 
-    output_roots: dict[str, Any] = {}
+    output_roots: dict[str, RootCFG] = {}
     recovered_call_graph: dict[str, dict[str, int]] = {}
-    recovered_indirect: dict[str, list[dict[str, Any]]] = {}
+    recovered_indirect: dict[str, list[RecoveredJump]] = {}
 
     for root_name in ordered_roots:
         root = roots[root_name]
@@ -681,7 +683,7 @@ def build_static_cfg(pinned: PinnedBinary, *, dispatch_hints) -> dict[str, Any]:
                 f"{sorted(hex(site) for site in walked_indirect_sites)}"
             )
 
-        calls: list[dict[str, Any]] = []
+        calls: list[Call] = []
         call_counts: Counter[str] = Counter()
         for call in raw_calls:
             target = call["target"]
@@ -749,8 +751,11 @@ def build_static_cfg(pinned: PinnedBinary, *, dispatch_hints) -> dict[str, Any]:
                 "unresolved_indirect_sites": sorted(coverage_sites),
                 "discovery": "loaded-table-seeds-do-not-bound-symbolic-targets",
             },
-            **({key: root[key] for key in ("image_sha256", "object_path") if key in root}),
         }
+        if "image_sha256" in root:
+            output_roots[root_name]["image_sha256"] = root["image_sha256"]
+        if "object_path" in root:
+            output_roots[root_name]["object_path"] = root["object_path"]
 
     return {
         "call_graph": recovered_call_graph,

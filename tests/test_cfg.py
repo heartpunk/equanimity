@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from equanimity import Catalog, Image
+from equanimity._records import Ranges
 import json
 from pathlib import Path
 
@@ -10,7 +14,7 @@ from elf import write_fixture
 PC = 0x401000
 
 
-def discover(path, name, *, open_transfers=True, ranges=None):
+def discover(path: Path, name: str, *, open_transfers: bool=True, ranges: Ranges | None=None) -> tuple[Equanimity, Image, Catalog]:
     api = Equanimity()
     policy = exact_symbol_inventory_policy((name,), open_transfers=open_transfers, discover_direct_targets=False)
     image = api.load(LoadRequest(path, policy, code_ranges=ranges))
@@ -19,7 +23,7 @@ def discover(path, name, *, open_transfers=True, ranges=None):
 
 @pytest.mark.parametrize("relative", [False, True])
 @pytest.mark.parametrize("sized", [False, True])
-def test_sized_table_only_seeds_decode(tmp_path, relative, sized):
+def test_sized_table_only_seeds_decode(tmp_path: Path, relative: bool, sized: bool) -> None:
     path = tmp_path/"table"
     _, _, first, second = dispatch_elf(path, relative, sized)
     api, image, cfg = discover(path, "dispatch")
@@ -31,7 +35,7 @@ def test_sized_table_only_seeds_decode(tmp_path, relative, sized):
     assert api.step(image, occurrence).outcomes[0].target_value is None
 
 
-def test_actual_qemu_dispatch(tmp_path):
+def test_actual_qemu_dispatch(tmp_path: Path) -> None:
     data = json.loads((Path(__file__).parent/"fixtures/qemu-11.1.2-relative-dispatch/fixture.json").read_text())
     entry, targets = data["entry"], data["targets"]
     code = bytearray(b"\x90" * (max(targets) - entry + 1))
@@ -58,7 +62,7 @@ def test_actual_qemu_dispatch(tmp_path):
     ("f390", None, [0]), ("ffd0", None, [0]), ("ffd0c3", None, [0, 2]),
     ("7402b89090909090c3", None, [0, 2, 4, 5, 6, 7, 8]),
 ])
-def test_decode_scope(tmp_path, code, ranges, expected):
+def test_decode_scope(tmp_path: Path, code: str, ranges: list[tuple[int, int]] | None, expected: list[int]) -> None:
     path = tmp_path/"extent"
     write_fixture(path, [("fixture", 0, bytes.fromhex(code))])
     options = {"fixture": tuple((PC + a, PC + b) for a, b in ranges)} if ranges else None
@@ -72,7 +76,7 @@ def test_decode_scope(tmp_path, code, ranges, expected):
 
 
 @pytest.mark.parametrize("change", ["none", "unbounded", "zero-base", "incompatible-store", "compatible-store", "ambiguous-store"])
-def test_relative_hint_witnesses(tmp_path, change):
+def test_relative_hint_witnesses(tmp_path: Path, change: str) -> None:
     import struct
     table = PC + 0x100
     first, second = PC + 0x40, PC + 0x50
@@ -99,7 +103,7 @@ def test_relative_hint_witnesses(tmp_path, change):
     assert root["extraction_coverage"]["unresolved_indirect_sites"] == [PC+len(code)-2]
 
 
-def test_folded_indirect_keeps_coverage(tmp_path):
+def test_folded_indirect_keeps_coverage(tmp_path: Path) -> None:
     path = tmp_path/"folded"
     code = bytes.fromhex("b807104000ffe0c3")
     write_fixture(path, [("folded", 0, code)])
@@ -110,7 +114,7 @@ def test_folded_indirect_keeps_coverage(tmp_path):
     assert api.step(image, jump).outcomes[0].target_value is None
 
 
-def test_manifest_pins_bytes(tmp_path):
+def test_manifest_pins_bytes(tmp_path: Path) -> None:
     path, manifest = tmp_path/"image", tmp_path/"inventory.json"
     write_fixture(path, [("fixture", 0, b"\x90\xc3")])
     api, image, _ = discover(path, "fixture")
@@ -122,7 +126,7 @@ def test_manifest_pins_bytes(tmp_path):
         api.load(LoadRequest(path, policy, provider_manifest=manifest))
 
 
-def test_gap_bytes_do_not_participate_in_load_discovery(tmp_path):
+def test_gap_bytes_do_not_participate_in_load_discovery(tmp_path: Path) -> None:
     path = tmp_path/"gap"
     # An incomplete opcode lies between the branch and its selected destination.
     write_fixture(path, [("gap", 0, b"\xeb\x01\x0f\xc3")])
@@ -131,7 +135,7 @@ def test_gap_bytes_do_not_participate_in_load_discovery(tmp_path):
 
 
 @pytest.mark.parametrize("symbol", ["ap_expr_yyrestart.cold", "ap_expr_yylex.cold"])
-def test_apache_exact_terminal(tmp_path, symbol):
+def test_apache_exact_terminal(tmp_path: Path, symbol: str) -> None:
     import hashlib
     directory = Path(__file__).parent/"fixtures/apache-httpd-2.4.69"
     record = json.loads((directory/(symbol+".json")).read_text())
@@ -151,7 +155,7 @@ def test_apache_exact_terminal(tmp_path, symbol):
 
 @pytest.mark.parametrize("prefix", range(3))
 @pytest.mark.parametrize("tail", range(1,4))
-def test_overlapping_streams_share_occurrences(tmp_path, prefix, tail):
+def test_overlapping_streams_share_occurrences(tmp_path: Path, prefix: int, tail: int) -> None:
     path = tmp_path/"overlap"
     code = b"\x90"*prefix + b"\x74\x02\xb8" + b"\x90"*(4+tail) + b"\xc3"
     write_fixture(path, [("_owner", 0, code)])
@@ -162,7 +166,7 @@ def test_overlapping_streams_share_occurrences(tmp_path, prefix, tail):
 
 
 @pytest.mark.parametrize("ranges", [[], [(1, 2)], [(0, 3)]])
-def test_bad_recovered_range(tmp_path, ranges):
+def test_bad_recovered_range(tmp_path: Path, ranges: list[tuple[int, int]]) -> None:
     path = tmp_path/"range"
     write_fixture(path, [("scope", 0, b"\x90\xc3")])
     with pytest.raises(RuntimeError, match="code ranges|code range"):

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import ctypes
 import mmap
 import random
@@ -11,7 +13,7 @@ from test_interface import fixture
 
 
 class PsadbwNativeTest(unittest.TestCase):
-    def test_two_sums_against_native_x86(self):
+    def test_two_sums_against_native_x86(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             _, _, _, step, variables, ctx = fixture(Path(directory)/"psadbw", "660ff6c1c3")
         expression = expr_to_z3(step.outcomes[0].updates["zmm0"], variables, ctx)
@@ -36,10 +38,10 @@ class PsadbwNativeTest(unittest.TestCase):
                     native = int.from_bytes(bytes(observed), "little")
                     actual = z3.simplify(z3.substitute(
                         expression,
-                        (variables["zmm0"], z3.BitVecVal(left, 512, ctx=ctx)),
-                        (variables["zmm1"], z3.BitVecVal(right, 512, ctx=ctx)),
+                        (variables.bv("zmm0"), z3.BitVecVal(left, 512, ctx=ctx)),
+                        (variables.bv("zmm1"), z3.BitVecVal(right, 512, ctx=ctx)),
                     ))
-                    self.assertTrue(z3.is_bv_value(actual), str(actual))
+                    assert z3.is_bv_value(actual), str(actual)
                     self.assertEqual(actual.as_long() & ((1 << 128) - 1), native)
 
 
@@ -47,11 +49,12 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def test_avx_psadbw_uses_same_scoped_helper(tmp_path):
+def test_avx_psadbw_uses_same_scoped_helper(tmp_path: Path) -> None:
     # VPSADBW ymm0, ymm1, ymm2. Four independent eight-byte sums.
     _, _, _, step, v, ctx = fixture(tmp_path/"vpsadbw", "c5f5f6c2c3")
     post = expr_to_z3(step.outcomes[0].updates["zmm0"], v, ctx)
     result = z3.simplify(z3.substitute(post,
-        (v["zmm1"], z3.BitVecVal(0, 512, ctx)),
-        (v["zmm2"], z3.BitVecVal(2**256-1, 512, ctx))))
+        (v.bv("zmm1"), z3.BitVecVal(0, 512, ctx)),
+        (v.bv("zmm2"), z3.BitVecVal(2**256-1, 512, ctx))))
+    assert z3.is_bv_value(result)
     assert result.as_long() == sum(2040 << (64*i) for i in range(4))

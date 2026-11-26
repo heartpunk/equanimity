@@ -3,7 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from ._records import LoadedImage, ObjectRecord, RelocationRecord, Segment, SkippedRelocation, UndefinedBytes
+from cle.backends.backend import Backend
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
 from cle.backends.elf.relocation import ALL_RELOCATIONS
@@ -15,9 +16,9 @@ from cle.backends.elf.relocation.generic import (
 )
 
 
-def relocation_write_size(reloc: Any) -> int:
+def relocation_write_size(reloc: Relocation) -> int:
     """Match CLE's implemented write, rather than assume the machine word."""
-    method = type(reloc).relocate
+    method: object = type(reloc).relocate
     if method is RelocTruncate32Mixin.relocate:
         return 4
     if method is GenericCopyReloc.relocate:
@@ -41,7 +42,7 @@ def load_object_set(artifact: Path, specification: Path | None = None) -> angr.P
     """No dependency searching or SimProcedure substitution; exact object set."""
     objects = json.loads(specification.read_text()) if specification else []
     paths: list[str] = []
-    options: dict[str, dict[str, Any]] = {}
+    options: dict[str, dict[str, int]] = {}
     for record in objects:
         path = Path(record['path']).resolve()
         if hashlib.sha256(path.read_bytes()).hexdigest() != record['sha256']:
@@ -60,9 +61,9 @@ def load_object_set(artifact: Path, specification: Path | None = None) -> angr.P
     for obj in project.loader.all_objects:
         if not getattr(obj, "binary", None):
             continue
-        path = str(Path(obj.binary).resolve())
-        if path in options and obj.mapped_base != options[path]["base_addr"]:
-            raise ValueError(f"loaded object base differs for {path}")
+        object_path = str(Path(obj.binary).resolve())
+        if object_path in options and obj.mapped_base != options[object_path]["base_addr"]:
+            raise ValueError(f"loaded object base differs for {object_path}")
     hook_candidates = {project.entry}
     for obj in project.loader.all_objects:
         hook_candidates.update(symbol.rebased_addr for symbol in obj.symbols)
@@ -75,12 +76,12 @@ def load_object_set(artifact: Path, specification: Path | None = None) -> angr.P
     return project
 
 
-def skipped_elf_relocations(obj: Any) -> list[dict[str, Any]]:
+def skipped_elf_relocations(obj: Backend) -> list[SkippedRelocation]:
     """CLE discards unimplemented ELF relocation entries; retain them explicitly."""
     table = ALL_RELOCATIONS.get(obj.arch.name)
     if table is None:
         raise ValueError(f"unsupported ELF relocation architecture: {obj.arch.name}")
-    result = []
+    result: list[SkippedRelocation] = []
     with open(obj.binary, 'rb') as stream:
         elf = ELFFile(stream)
         if elf.num_sections() == 0:
@@ -102,23 +103,26 @@ def skipped_elf_relocations(obj: Any) -> list[dict[str, Any]]:
     return result
 
 
-def loaded_image_data(project: angr.Project) -> dict[str, Any]:
+def loaded_image_data(project: angr.Project) -> LoadedImage:
     """Snapshot is an initialization artifact, never instruction semantics."""
-    objects = []
+    objects: list[ObjectRecord] = []
     for obj in project.loader.all_objects:
         path = Path(obj.binary) if getattr(obj, 'binary', None) else None
         if path is None or not path.is_file():
             continue
-        segments = []
+        segments: list[Segment] = []
         for segment in obj.segments:
             size = segment.memsize
             segments.append({'address': segment.min_addr, 'size': size,
                 'readable': bool(segment.is_readable), 'writable': bool(segment.is_writable),
                 'executable': bool(segment.is_executable),
                 'bytes': project.loader.memory.load(segment.min_addr, size).hex()})
-        relocations = []
+        relocations: list[RelocationRecord] = []
         skipped = skipped_elf_relocations(obj)
-        undefined_bytes = [{key: record[key] for key in ("address", "size", "reason")} for record in skipped]
+        undefined_bytes: list[UndefinedBytes] = [
+            {"address": record["address"], "size": record["size"], "reason": record["reason"]}
+            for record in skipped
+        ]
         for reloc in obj.relocs:
             symbol = getattr(reloc, 'symbol', None)
             resolved = getattr(reloc, 'resolvedby', None)

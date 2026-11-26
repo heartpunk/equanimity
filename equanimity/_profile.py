@@ -1,22 +1,25 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import cast
+from angr.state_plugins.inspect import EventType
 
 import angr as _angr
 import z3
 from aspectlib import Aspect, Proceed, Return
 
-from .stages import Analysis, RuntimePhase, Stage, Rule
+from angr.block import Block
+from ._records import Graph, Instruction, Ranges
+from .stages import Engine, Invocation, Analysis, RuntimePhase, Stage, Rule
 from ._binary_inventory import InventoryPolicy, PinnedBinary, inventory_project, load_pinned_binary
 from ._binary_cfg import build_static_cfg
 from ._loaded_image import load_object_set
 from ._amd64_terminals import is_ud2_instruction
 from ._dispatch import recover_block_dispatch
 from ._state import (
-    AMD64_LAYOUT, LTS_EXTRACTION_CONTEXT, Amd64AdapterError, InstructionOutcome,
+    AMD64State, AMD64_LAYOUT, LTS_EXTRACTION_CONTEXT, Amd64AdapterError, InstructionOutcome,
     InstructionOutcomeFamily, _PsadbwEngine, _SELECTOR_DOMAINS, _SelectorSplitRequired,
     _concretize_unique_register_read_offset, _u64, angr_successors_checked,
     fresh_instruction_state, normalize_outcomes, source_rip_guard,
@@ -28,7 +31,7 @@ class LoadRequest:
     policy: InventoryPolicy
     objects: Path | None = None
     provider_manifest: Path | None = None
-    code_ranges: Mapping[str, tuple[tuple[int, int], ...]] | None = None
+    code_ranges: Ranges | None = None
 
 
 @dataclass(frozen=True)
@@ -51,11 +54,11 @@ class CFGRequest:
 @dataclass(frozen=True)
 class HintRequest:
     image: PinnedBinary
-    instructions: tuple[dict[str, Any], ...]
+    instructions: tuple[Instruction, ...]
 
 
 class Load(RuntimePhase[LoadRequest, PinnedBinary]):
-    def run(self, engine, q):
+    def run(self, engine: Engine, q: LoadRequest) -> PinnedBinary:
         if q.provider_manifest is not None and (q.objects is not None or q.code_ranges):
             raise ValueError("provider manifest requires its own object and scope policy")
         if q.provider_manifest is not None:
@@ -65,20 +68,20 @@ class Load(RuntimePhase[LoadRequest, PinnedBinary]):
         return PinnedBinary(q.artifact, manifest, project)
 
 
-class FreshState(Stage[AttemptRequest, _angr.SimState]):
-    def run(self, engine, q):
+class FreshState(Stage[AttemptRequest, AMD64State]):
+    def run(self, engine: Engine, q: AttemptRequest) -> AMD64State:
         return fresh_instruction_state(
             q.site.image.project, q.site.pc, selector_assignments=dict(q.selectors),
         )
 
 
-class SelectVexEngine(Stage[AttemptRequest, Any]):
-    def run(self, engine, q):
+class SelectVexEngine(Stage[AttemptRequest, _PsadbwEngine | None]):
+    def run(self, engine: Engine, q: AttemptRequest) -> _PsadbwEngine | None:
         return None   # use angr's regular engine
 
 
-class AngrAttempt(Stage[AttemptRequest, tuple[Any, ...]]):
-    def run(self, engine, q):
+class AngrAttempt(Stage[AttemptRequest, tuple[AMD64State, ...]]):
+    def run(self, engine: Engine, q: AttemptRequest) -> tuple[AMD64State, ...]:
         pre = engine.call(FreshState, q)
         vex = engine.call(SelectVexEngine, q)
         return angr_successors_checked(q.site.image.project, pre, q.site.pc, vex)
@@ -90,19 +93,19 @@ class FailedAttempt:
     error: Exception
 
 
-class AttemptFailed(Stage[FailedAttempt, tuple[Any, ...]]):
-    def run(self, engine, q):
+class AttemptFailed(Stage[FailedAttempt, tuple[AMD64State, ...]]):
+    def run(self, engine: Engine, q: FailedAttempt) -> tuple[AMD64State, ...]:
         raise q.error  # default, when no recovery rule applies
 
 
 @dataclass(frozen=True)
 class Lifted:
     site: At
-    block: Any
+    block: Block
 
 
 class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
-    def run(self, engine, q):
+    def run(self, engine: Engine, q: Lifted) -> InstructionOutcomeFamily:
         pc, block = q.site.pc, q.block
         if block.vex.instructions != 1 or len(block.capstone.insns) != 1:
             raise Amd64AdapterError(f"expected one instruction at {pc:#x}")
@@ -111,29 +114,29 @@ class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
 
 
 class Step(RuntimePhase[At, InstructionOutcomeFamily]):
-    def run(self, engine, q):
+    def run(self, engine: Engine, q: At) -> InstructionOutcomeFamily:
         pc = _u64(q.pc, "source")
         block = q.image.project.factory.block(pc, num_inst=1)
         return engine.call(ExecuteLifted, Lifted(q, block))
 
 
 class DispatchHints(Analysis[HintRequest, tuple[int, ...]]):
-    def run(self, engine, q):
+    def run(self, engine: Engine, q: HintRequest) -> tuple[int, ...]:
         return ()
 
 
-class CFGAnalysis(Analysis[CFGRequest, dict[str, Any]]):
-    def run(self, engine, q):
-        def hints(instructions):
+class CFGAnalysis(Analysis[CFGRequest, Graph]):
+    def run(self, engine: Engine, q: CFGRequest) -> Graph:
+        def hints(instructions: list[Instruction]) -> tuple[int, ...]:
             return engine.call(DispatchHints, HintRequest(q.image, tuple(instructions)))
 
         return build_static_cfg(q.image, dispatch_hints=hints)
 
-def always(frame):
+def always(frame: Invocation) -> bool:
     return True
 
 
-def under_open_cfg(frame):
+def under_open_cfg(frame: Invocation) -> bool:
     cfg = frame.nearest_parent(CFGAnalysis)
     return (
         cfg is not None
@@ -143,7 +146,7 @@ def under_open_cfg(frame):
 
 
 @Aspect
-def publish_attempt_failure(engine, q):
+def publish_attempt_failure(engine: Engine, q: AttemptRequest) -> Generator[object, object, None]:
     try:
         yield Proceed
     except Exception as error:
@@ -151,7 +154,7 @@ def publish_attempt_failure(engine, q):
         yield Return(posts)
 
 
-def needs_selector_split(frame):
+def needs_selector_split(frame: Invocation) -> bool:
     q, caller = frame.request, frame.parent
     return (
         caller is not None
@@ -164,16 +167,17 @@ def needs_selector_split(frame):
 
 
 @Aspect
-def split_selector(engine, q):
+def split_selector(engine: Engine, q: FailedAttempt) -> Generator[object, object, None]:
+    assert isinstance(q.error, _SelectorSplitRequired)
     name = q.error.name
-    posts = []
+    posts: list[AMD64State] = []
     for value in _SELECTOR_DOMAINS[name]:
         retry = replace(q.attempt, selectors=(*q.attempt.selectors, (name, value)))
         posts.extend(engine.call(AngrAttempt, retry))
     yield Return(tuple(posts))
 
 
-def under_psadbw(frame):
+def under_psadbw(frame: Invocation) -> bool:
     outer = frame.nearest_parent(ExecuteLifted)
     if outer is None or outer.request.site is not frame.request.site:
         return False
@@ -182,8 +186,8 @@ def under_psadbw(frame):
 
 
 @Aspect
-def recover_dispatch(engine, q):
-    def summarize(address):
+def recover_dispatch(engine: Engine, q: HintRequest) -> Generator[object, object, None]:
+    def summarize(address: int) -> InstructionOutcomeFamily:
         return engine.call(Step, At(q.image, address))
 
     found = recover_block_dispatch(
@@ -193,7 +197,7 @@ def recover_dispatch(engine, q):
 
 
 @Aspect
-def use_psadbw_engine(engine, q):
+def use_psadbw_engine(engine: Engine, q: AttemptRequest) -> Generator[object, object, None]:
     project = q.site.image.project
     key = (_PsadbwEngine, project)
     if key not in engine.backend_cache:
@@ -201,22 +205,22 @@ def use_psadbw_engine(engine, q):
     yield Return(engine.backend_cache[key])
 
 
-def preparing_attempt(frame):
+def preparing_attempt(frame: Invocation) -> bool:
     caller = frame.parent
     return (caller is not None and isinstance(caller.stage, AngrAttempt)
             and caller.request is frame.request)
 
 
 @Aspect
-def resolve_unique_register_offset(engine, q):
+def resolve_unique_register_offset(engine: Engine, q: AttemptRequest) -> Generator[object, AMD64State, None]:
     state = yield Proceed
     state.inspect.b(
-        "reg_read", when=_angr.BP_BEFORE,
+        EventType.REG_READ, when=_angr.BP_BEFORE,
         action=_concretize_unique_register_read_offset,
     )
 
 
-def exact_ud2(frame):
+def exact_ud2(frame: Invocation) -> bool:
     q = frame.request
     insns = q.block.capstone.insns
     if len(insns) != 1 or insns[0].address != q.site.pc:
@@ -227,7 +231,7 @@ def exact_ud2(frame):
     })
 
 
-def user_hlt(frame):
+def user_hlt(frame: Invocation) -> bool:
     # L0's canonical AMD64 state is explicitly the userspace/CPL3 profile.
     b = frame.request.block
     return (b.vex.instructions == 1 and len(b.capstone.insns) == 1
@@ -235,7 +239,7 @@ def user_hlt(frame):
             and b.vex.jumpkind == "Ijk_SigTRAP")
 
 
-def terminal(q, *, fault, jumpkind, writes_ip):
+def terminal(q: Lifted, *, fault: str, jumpkind: str, writes_ip: bool) -> InstructionOutcomeFamily:
     pc = q.site.pc
     target = z3.BitVecVal(pc, 64, ctx=LTS_EXTRACTION_CONTEXT)
     return InstructionOutcomeFamily(pc, source_rip_guard(pc), (
@@ -249,15 +253,15 @@ def terminal(q, *, fault, jumpkind, writes_ip):
 
 
 @Aspect
-def return_ud_fault(engine, q):
+def return_ud_fault(engine: Engine, q: Lifted) -> Generator[object, object, None]:
     yield Return(terminal(q, fault="invalid_opcode",
                           jumpkind="Ijk_SigILL", writes_ip=False))
 
 
 @Aspect
-def return_hlt_fault(engine, q):
+def return_hlt_fault(engine: Engine, q: Lifted) -> Generator[object, object, None]:
     yield Return(terminal(q, fault="general_protection",
-                          jumpkind=q.block.vex.jumpkind, writes_ip=True))
+                          jumpkind=cast(str, q.block.vex.jumpkind), writes_ip=True))
 
 
 V0_RULES = (

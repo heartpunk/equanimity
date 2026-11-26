@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TypedDict
+from ._records import Instruction
 
 
-def is_ud2_instruction(instruction: dict[str, Any]) -> bool:
+class Encoding(TypedDict):
+    mnemonic: str
+    bytes: str
+    size: int
+
+
+def is_ud2_instruction(instruction: Encoding) -> bool:
     """Return true only for the exact AMD64 UD2 instruction encoding."""
 
     return (
@@ -16,8 +23,8 @@ def is_ud2_instruction(instruction: dict[str, Any]) -> bool:
 
 
 def is_ud2_no_decode_terminal(
-    jumpkind: str,
-    instructions: list[dict[str, Any]],
+    jumpkind: str | None,
+    instructions: list[Instruction],
     *,
     block_end: int,
     has_zero_length_imark: bool,

@@ -6,11 +6,15 @@ instruction's symbolic target, and they do not establish exhaustive coverage.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import cast
+from collections.abc import Callable
+from ._binary_inventory import PinnedBinary
+from ._records import Instruction
+from ._state import InstructionOutcomeFamily
 
 
 def recover_block_dispatch(
-    pinned: Any, instructions: list[dict[str, Any]], *, summarize, max_entries: int = 256
+    pinned: PinnedBinary, instructions: list[Instruction], *, summarize: Callable[[int], InstructionOutcomeFamily], max_entries: int = 256
 ) -> list[int]:
     """Compose existing instruction summaries; inspect a bounded pointer load.
 
@@ -27,7 +31,7 @@ def recover_block_dispatch(
                     else z3.BitVec(item.name, item.width, ctx=context))
         for item in canonical_declarations()
     }
-    state = {}
+    state: dict[str, z3.ExprRef] = {}
     expression = None
     for instruction in instructions:
         try:
@@ -49,8 +53,8 @@ def recover_block_dispatch(
     # Collect the loaded bytes without descending into their addresses (which
     # may themselves depend on an input-memory index). Recognize the target
     # algebraically, so Z3's expansion of SignExt into concat/extract is harmless.
-    reads_by_id = {}
-    def collect(node):
+    reads_by_id: dict[int, z3.ExprRef] = {}
+    def collect(node: z3.ExprRef) -> None:
         if z3.is_select(node):
             reads_by_id[node.get_id()] = node
             return
@@ -77,7 +81,7 @@ def recover_block_dispatch(
         ordered = []
         for offset in range(width):
             matches = [read for read in reads if z3.is_true(z3.simplify(
-                read.arg(1) == first.arg(1) + offset))]
+                read.arg(1) == cast(z3.BitVecRef, first.arg(1)) + offset))]
             if len(matches) != 1:
                 break
             ordered.append(matches[0])
@@ -86,7 +90,7 @@ def recover_block_dispatch(
             break
     else:
         return []
-    address = reads[0].arg(1)
+    address = cast(z3.BitVecRef, reads[0].arg(1))
     word = z3.FreshConst(z3.BitVecSort(width * 8, ctx=context), "dispatch_word")
     computed = z3.simplify(z3.substitute(expression, *[
         (read, z3.Extract(8 * index + 7, 8 * index, word))
@@ -105,8 +109,8 @@ def recover_block_dispatch(
     # values are treated as unconstrained here; fresh bytes avoid making the solver
     # analyze prologue Store chains merely to establish a masked index bound.
     # The original address and memory remain intact in the witness query.
-    inputs = {}
-    def collect_inputs(node):
+    inputs: dict[int, z3.ExprRef] = {}
+    def collect_inputs(node: z3.ExprRef) -> None:
         if z3.is_select(node):
             inputs[node.get_id()] = node
             return
@@ -114,13 +118,14 @@ def recover_block_dispatch(
             collect_inputs(child)
     collect_inputs(address)
     enumeration_address = address if width == 8 else z3.simplify(z3.substitute(address, *[
-        (read, z3.FreshConst(read.sort(), "dispatch_index"))
+        (read, z3.FreshConst(cast(z3.BitVecSortRef, read.sort()), "dispatch_index"))
         for read in inputs.values()
     ]))
 
     solver = z3.Solver(ctx=context)
     solver.set(timeout=100)
     obj = pinned.project.loader.find_object_containing(instructions[0]["address"])
+    assert obj is not None
     # Reject unknown table bases before enumerating. Candidate reads must be
     # wholly within this loaded object; a free base register cannot establish
     # that, even when an index happens to be small.
@@ -140,7 +145,9 @@ def recover_block_dispatch(
             break
         if result != z3.sat:
             return []
-        value = solver.model().eval(enumeration_address, model_completion=True).as_long()
+        numeral = solver.model().eval(enumeration_address, model_completion=True)
+        assert z3.is_bv_value(numeral)
+        value = numeral.as_long()
         solver.add(enumeration_address != value)
         addresses.append(value)
     else:
@@ -165,7 +172,7 @@ def recover_block_dispatch(
                 witness = z3.Solver(ctx=context)
                 witness.set(timeout=100)
                 witness.add(address == value, expression == candidate)
-                witness.add(*[variables["mem"][value + offset] == byte
+                witness.add(*[canonical_memory()[value + offset] == byte
                               for offset, byte in enumerate(raw)])
                 if witness.check() != z3.sat:
                     continue

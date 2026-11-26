@@ -1,10 +1,18 @@
+from __future__ import annotations
+
+from pathlib import Path
+from collections.abc import Callable, Generator
+import angr
+from equanimity._binary_inventory import PinnedBinary
+from equanimity._records import Instruction
+from equanimity._state import AMD64State, InstructionOutcomeFamily, _PsadbwEngine, _SelectorSplitRequired, angr_successors_checked
 import pytest
 from aspectlib import Aspect, Proceed
 
 from equanimity.stages import Engine, Rule, Stage, current
 
 
-def test_ambiguous_register_offset_is_rejected_without_constraining_state():
+def test_ambiguous_register_offset_is_rejected_without_constraining_state() -> None:
     import angr
     from angr import claripy
     from equanimity._state import Amd64AdapterError, _concretize_unique_register_read_offset
@@ -23,21 +31,21 @@ def test_ambiguous_register_offset_is_rejected_without_constraining_state():
     assert tuple(state.solver.constraints) == before
 
 
-def test_nested_advice_and_restoration():
+def test_nested_advice_and_restoration() -> None:
     seen = []
 
     class Inner(Stage[int, int]):
-        def run(self, engine, request):
+        def run(self, engine: Engine, request: int) -> int:
             if request < 0:
                 raise ValueError(request)
             return request + 1
 
     class Outer(Stage[int, int]):
-        def run(self, engine, request):
+        def run(self, engine: Engine, request: int) -> int:
             return engine.call(Inner, request)
 
     @Aspect
-    def observe(engine, request):
+    def observe(engine: Engine, request: int) -> Generator[object, int, None]:
         seen.append(("entry", request))
         try:
             value = yield Proceed
@@ -57,7 +65,7 @@ def test_nested_advice_and_restoration():
                     ("entry", -1), ("cleanup", -1)]
 
 
-def test_profile_attempt_order_and_failure_scope(tmp_path, monkeypatch):
+def test_profile_attempt_order_and_failure_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from equanimity import _profile as stages
     from equanimity import Equanimity, LoadRequest, exact_symbol_inventory_policy
     from elf import write_fixture
@@ -69,9 +77,10 @@ def test_profile_attempt_order_and_failure_scope(tmp_path, monkeypatch):
     add, sad, fild, ud2 = api.cfg(image).occurrences
 
     checks = []
-    original = stages.angr_successors_checked
-    def trace(project, state, source, vex):
+    original = angr_successors_checked
+    def trace(project: angr.Project, state: AMD64State, source: int, vex: _PsadbwEngine | None) -> tuple[AMD64State, ...]:
         frame = current.get()
+        assert frame is not None
         checks.append((frame.request.selectors, state, type(vex).__name__))
         return original(project, state, source, vex)
     monkeypatch.setattr(stages, "angr_successors_checked", trace)
@@ -88,12 +97,12 @@ def test_profile_attempt_order_and_failure_scope(tmp_path, monkeypatch):
     assert len({id(state) for _, state, _ in checks}) == 9
     assert len(result.outcomes) == 8
 
-    def repeat(*args):
-        raise stages._SelectorSplitRequired("ftop")
+    def repeat(*args: object) -> None:
+        raise _SelectorSplitRequired("ftop")
     monkeypatch.setattr(stages, "angr_successors_checked", repeat)
-    with pytest.raises(stages._SelectorSplitRequired):
+    with pytest.raises(_SelectorSplitRequired):
         api.step(image, fild)
-    def unrelated(*args):
+    def unrelated(*args: object) -> None:
         raise ArithmeticError("injected adapter failure")
     monkeypatch.setattr(stages, "angr_successors_checked", unrelated)
     with pytest.raises(ArithmeticError, match="adapter failure"):
@@ -101,7 +110,7 @@ def test_profile_attempt_order_and_failure_scope(tmp_path, monkeypatch):
     assert current.get() is None
 
 
-def test_hint_ancestry_and_hint_free_profile(tmp_path, monkeypatch):
+def test_hint_ancestry_and_hint_free_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from equanimity import _profile as stages
     from equanimity import Equanimity, LoadRequest, exact_symbol_inventory_policy
     from equanimity.stages import Invocation
@@ -115,21 +124,23 @@ def test_hint_ancestry_and_hint_free_profile(tmp_path, monkeypatch):
     other = api.load(LoadRequest(path, policy))
     foreign = api._session(other).pinned
     seen = []
-    def summarize(pinned, instructions, *, summarize):
+    def summarize(pinned: PinnedBinary, instructions: list[Instruction], *, summarize: Callable[[int], InstructionOutcomeFamily]) -> list[int]:
         frame = current.get()
+        assert frame is not None
         seen.append(type(frame.stage))
         assert stages.under_open_cfg(frame)
         assert not stages.under_open_cfg(Invocation(frame.stage, stages.HintRequest(foreign, ()), frame.parent))
         assert not stages.under_open_cfg(Invocation(frame.stage, frame.request, None))
         summarize(instructions[0]["address"])
         return []
-    original = stages.angr_successors_checked
-    def attempt(*args):
+    original = angr_successors_checked
+    def attempt(project: angr.Project, state: AMD64State, source: int, vex: _PsadbwEngine | None) -> tuple[AMD64State, ...]:
         frame = current.get()
+        assert frame is not None
         seen.append(type(frame.stage))
         assert frame.nearest_parent(stages.Step) is not None
         assert frame.nearest_parent(stages.DispatchHints) is not None
-        return original(*args)
+        return original(project, state, source, vex)
     monkeypatch.setattr(stages, "recover_block_dispatch", summarize)
     monkeypatch.setattr(stages, "angr_successors_checked", attempt)
     cfg = api.cfg(image)

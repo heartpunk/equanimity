@@ -27,9 +27,10 @@ py_test(
 
 py_test(
     name = "typecheck",
+    legacy_create_init = False,
     srcs = ["tools/typecheck.py"],
     main = "tools/typecheck.py",
-    data = glob(["equanimity/**/*.py", "tests/**/*.py", "tools/**/*.py"], exclude = ["tools/typecheck.py"]) + [
+    data = glob(["typing/**/*.pyi", "equanimity/**/*.py", "tests/**/*.py", "tools/**/*.py"], exclude = ["tools/typecheck.py"]) + [
         "mypy.ini",
         "@equanimity_runtime//:mypy",
     ],

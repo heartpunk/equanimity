@@ -1,9 +1,12 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
 import struct
 from pathlib import Path
 
 TEXT_OFFSET = 0x1000
 
-def write_fixture(path: Path, functions, *, base=0x400000, extra=b"") -> None:
+def write_fixture(path: Path, functions: Sequence[tuple[str, int, bytes | bytearray]], *, base: int=0x400000, extra: bytes=b"") -> None:
     """Write a valid ELF64 with executable bytes and sized function symbols."""
     text = bytearray(b"\x90" * max(offset + len(code) for _, offset, code in functions))
     strings = bytearray(b"\0")

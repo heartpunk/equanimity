@@ -8,14 +8,22 @@ from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cache
-from typing import Any
+from typing import TypedDict, cast, overload
+from collections.abc import Callable, Sequence
+from angr.state_plugins.inspect import EventType
 
 import angr as _angr
 from angr import claripy as _claripy
-from ._architecture import NORMALIZED_AMD64_FLAGS, architecture_layout
+from ._architecture import ArchitectureLayout, NORMALIZED_AMD64_FLAGS, architecture_layout
 
-archinfo = importlib.import_module("archinfo")
-z3 = importlib.import_module("z3")
+import archinfo
+import z3
+
+
+type AMD64State = _angr.SimState[int, _claripy.ast.BV]
+type Symbol = _claripy.ast.BV | _claripy.ast.Bool
+type MemoryRead = tuple[_claripy.ast.BV, int, z3.ArrayRef]
+type ActionValue = tuple[_claripy.ast.BV, frozenset[object]]
 
 
 class Amd64AdapterError(RuntimeError):
@@ -34,7 +42,7 @@ CANONICAL_NAMES = REGISTER_NAMES + tuple(f"rflags_{n}" for n in FLAG_NAMES) + (M
 LTS_EXTRACTION_CONTEXT = z3.Context()
 # Bound memory while retaining translations reused across nearby extraction roots.
 _SMT_CACHE_CAPACITY = 4096
-_SMT_CACHE: OrderedDict[tuple[type, int], tuple[Any, z3.ExprRef]] = OrderedDict()
+_SMT_CACHE: OrderedDict[tuple[type, int], tuple[Symbol, z3.ExprRef]] = OrderedDict()
 
 
 def clear_smt_translation_cache() -> None:
@@ -43,7 +51,7 @@ def clear_smt_translation_cache() -> None:
 
 
 def _remember_smt_translation(
-    key: tuple[type, int], ast: Any, expression: z3.ExprRef
+    key: tuple[type, int], ast: Symbol, expression: z3.ExprRef
 ) -> None:
     _SMT_CACHE[key] = (ast, expression)
     _SMT_CACHE.move_to_end(key)
@@ -54,7 +62,7 @@ _U64_MAX = (1 << 64) - 1
 _angr_ccall = importlib.import_module("angr.engines.vex.claripy.ccall")
 
 
-def _psadbw_64(left: Any, right: Any) -> Any:
+def _psadbw_64(left: _claripy.ast.BV, right: _claripy.ast.BV) -> _claripy.ast.BV:
     """VEX amd64g_calculate_mmx_psadbw: eight unsigned byte distances."""
     if left.size() != 64 or right.size() != 64:
         raise Amd64AdapterError("PSADBW helper requires two 64-bit operands")
@@ -70,7 +78,8 @@ def _psadbw_64(left: Any, right: Any) -> Any:
 class _PsadbwEngine(_angr.engines.UberEngine):
     """Extend the per-extraction VEX engine without modifying angr globally."""
 
-    def _perform_vex_expr_CCall(self, func_name, ty, args, func=None):
+    def _perform_vex_expr_CCall(self, func_name: str, ty: str, args: Sequence[ActionValue],
+                                func: Callable[..., object] | None = None) -> ActionValue:
         if func_name == "amd64g_calculate_mmx_psadbw" and func is None:
             if len(args) != 2 or ty != "Ity_I64":
                 raise Amd64AdapterError("unexpected PSADBW helper signature")
@@ -78,7 +87,9 @@ class _PsadbwEngine(_angr.engines.UberEngine):
             # pairs and expects the same result/dependency shape back.
             operands, dependencies = zip(*args)
             return _psadbw_64(operands[0], operands[1]), frozenset().union(*dependencies)
-        return super()._perform_vex_expr_CCall(func_name, ty, args, func=func)
+        # The pinned TrackActionsMixin has no annotations for this extension point.
+        inherited = cast(Callable[..., ActionValue], super()._perform_vex_expr_CCall)
+        return inherited(func_name, ty, args, func=func)
 
 
 _AMD64_OP_COPY: int = _angr_ccall.data["AMD64"]["OpTypes"][
@@ -129,13 +140,28 @@ class InstructionOutcomeFamily:
     outcomes: tuple[InstructionOutcome, ...]
 
 
-def _u64(value: Any, field: str) -> int:
+class _StateGlobals(TypedDict, total=False):
+    _eq_memory_reads: dict[str, MemoryRead]
+    _eq_memory_writes: tuple[MemoryWrite, ...]
+    _eq_memory_expr: z3.ArrayRef
+    _eq_capture_selectors: bool
+    _eq_selector_assignments: dict[str, int]
+    _eq_architecture_layout: ArchitectureLayout
+    _eq_flag_bvs: dict[str, _claripy.ast.BV]
+
+
+def _globals(state: AMD64State) -> _StateGlobals:
+    # SimState registers the mapping plugin dynamically. L0 owns these keys.
+    return cast(_StateGlobals, state.globals)
+
+
+def _u64(value: object, field: str) -> int:
     if type(value) is not int or not 0 <= value <= _U64_MAX:
         raise Amd64AdapterError(f"{field} must be an unsigned 64-bit integer")
     return value
 
 
-def canonical_declarations(arch: Any | None = None) -> tuple[CanonicalDeclaration, ...]:
+def canonical_declarations(arch: archinfo.Arch | None = None) -> tuple[CanonicalDeclaration, ...]:
     layout = AMD64_LAYOUT if arch is None else architecture_layout(arch)
     return (
         tuple(
@@ -198,7 +224,11 @@ def canonical_memory() -> z3.ArrayRef:
     return z3.Array(MEMORY_NAME, address, byte)
 
 
-def claripy_to_z3(ast: Any) -> z3.ExprRef:
+@overload
+def claripy_to_z3(ast: _claripy.ast.BV) -> z3.BitVecRef: ...
+@overload
+def claripy_to_z3(ast: _claripy.ast.Bool) -> z3.BoolRef: ...
+def claripy_to_z3(ast: Symbol) -> z3.ExprRef:
     """Cross the Angr boundary into the dedicated extraction context."""
 
     key = (type(ast), ast.hash())
@@ -207,7 +237,7 @@ def claripy_to_z3(ast: Any) -> z3.ExprRef:
         _SMT_CACHE.move_to_end(key)
         return cached[1]
     if ast.op == "BoolV":
-        expression = z3.BoolVal(_claripy.is_true(ast), ctx=LTS_EXTRACTION_CONTEXT)
+        expression: z3.ExprRef = z3.BoolVal(_claripy.is_true(cast(_claripy.ast.Bool, ast)), ctx=LTS_EXTRACTION_CONTEXT)
         _remember_smt_translation(key, ast, expression)
         return expression
     # Public self-contained SMT export supplies declarations and preserves
@@ -340,7 +370,7 @@ def require_mirrored_rip(
         raise Amd64AdapterError("target and post-rip disagree semantically")
 
 
-def _seed_flag_bvs() -> dict[str, Any]:
+def _seed_flag_bvs() -> dict[str, _claripy.ast.BV]:
     return {
         name: _claripy.BVS(
             f"rflags_{name}",
@@ -351,8 +381,8 @@ def _seed_flag_bvs() -> dict[str, Any]:
     }
 
 
-def _initial_cc_dep1(flag_bvs: Mapping[str, Any]) -> Any:
-    pieces: list[Any] = []
+def _initial_cc_dep1(flag_bvs: Mapping[str, _claripy.ast.BV]) -> _claripy.ast.BV:
+    pieces: list[_claripy.ast.BV] = []
     next_bit = 63
     for name, bit in sorted(
         _AMD64_FLAG_BIT.items(),
@@ -367,7 +397,7 @@ def _initial_cc_dep1(flag_bvs: Mapping[str, Any]) -> Any:
     return _claripy.Concat(*pieces)
 
 
-def _access_size(value: Any, field: str) -> int:
+def _access_size(value: int | _claripy.ast.BV, field: str) -> int:
     try:
         size = int(value) if not hasattr(value, "op") else (
             int(value.args[0]) if value.op == "BVV" else 0
@@ -379,14 +409,14 @@ def _access_size(value: Any, field: str) -> int:
     return size
 
 
-def _preserve_symbolic_memory_addresses(state: Any) -> None:
+def _preserve_symbolic_memory_addresses(state: AMD64State) -> None:
     """Keep hooked memory accesses parametric in their symbolic addresses."""
 
     if state.inspect.address_concretization_action in {"load", "store"}:
         state.inspect.address_concretization_add_constraints = False
 
 
-def _memory_read_hook(state: Any) -> None:
+def _memory_read_hook(state: AMD64State) -> None:
     address = state.inspect.mem_read_address
     if address is None:
         raise Amd64AdapterError("memory read is missing its address")
@@ -394,19 +424,19 @@ def _memory_read_hook(state: Any) -> None:
         raise Amd64AdapterError("memory read already has a value before loading")
     size = _access_size(state.inspect.mem_read_length, "memory read")
 
-    placeholders = dict(state.globals.get("_eq_memory_reads", {}))
+    placeholders = dict(_globals(state).get("_eq_memory_reads", {}))
     name = f"__eq_memory_read_{len(placeholders)}__"
     placeholder = _claripy.BVS(name, size * 8, explicit_name=True)
     placeholders[name] = (
         address,
         size,
-        state.globals["_eq_memory_expr"],
+        _globals(state)["_eq_memory_expr"],
     )
-    state.globals["_eq_memory_reads"] = placeholders
+    _globals(state)["_eq_memory_reads"] = placeholders
     state.inspect.mem_read_expr = placeholder
 
 
-def _memory_write_hook(state: Any) -> None:
+def _memory_write_hook(state: AMD64State) -> None:
     address = state.inspect.mem_write_address
     value = state.inspect.mem_write_expr
     condition = state.inspect.mem_write_condition
@@ -415,18 +445,18 @@ def _memory_write_hook(state: Any) -> None:
     size = _access_size(state.inspect.mem_write_length, "memory write")
     address_z3 = claripy_to_z3(address)
     value_z3 = claripy_to_z3(value)
-    current = state.globals["_eq_memory_expr"]
+    current = _globals(state)["_eq_memory_expr"]
     updated = store_le(current, address_z3, value_z3, size)
     if isinstance(condition, bool):
-        condition_z3 = z3.BoolVal(condition, ctx=LTS_EXTRACTION_CONTEXT)
+        condition_z3: z3.BoolRef | None = z3.BoolVal(condition, ctx=LTS_EXTRACTION_CONTEXT)
     else:
         condition_z3 = claripy_to_z3(condition) if condition is not None else None
     if condition_z3 is not None:
         updated = z3.If(condition_z3, updated, current)
-    writes = list(state.globals.get("_eq_memory_writes", ()))
+    writes = list(_globals(state).get("_eq_memory_writes", ()))
     writes.append(MemoryWrite(address_z3, value_z3, size, condition_z3))
-    state.globals["_eq_memory_expr"] = updated
-    state.globals["_eq_memory_writes"] = tuple(writes)
+    _globals(state)["_eq_memory_expr"] = updated
+    _globals(state)["_eq_memory_writes"] = tuple(writes)
 
 
 # VEX represents these architectural finite selectors in larger BV storage.
@@ -441,19 +471,19 @@ _SELECTOR_MASKS = {"ftop": 7}
 
 
 class _SelectorSplitRequired(Exception):
-    def __init__(self, name: str):
+    def __init__(self, name: str) -> None:
         self.name = name
         super().__init__(name)
 
 
-def _concretize_unique_register_read_offset(state: Any) -> None:
+def _concretize_unique_register_read_offset(state: AMD64State) -> None:
     """Normalize only register-file offsets fixed by current state constraints.
 
     VEX may calculate an x87 slot using a symbolic FTOP value whose low bits
     have already been split. Its expression can remain syntactically symbolic
     even when every satisfying state picks the same register-file byte.
     """
-    if not state.globals.get("_eq_capture_selectors", False):
+    if not _globals(state).get("_eq_capture_selectors", False):
         return
     offset = state.inspect.reg_read_offset
     if hasattr(offset, "op") and offset.op != "BVV":
@@ -465,8 +495,8 @@ def _concretize_unique_register_read_offset(state: Any) -> None:
         state.inspect.reg_read_offset = values[0]
 
 
-def _selector_read_hook(state: Any) -> None:
-    if not state.globals.get("_eq_capture_selectors", False):
+def _selector_read_hook(state: AMD64State) -> None:
+    if not _globals(state).get("_eq_capture_selectors", False):
         return
     offset = state.inspect.reg_read_offset
     if hasattr(offset, "op"):
@@ -479,19 +509,19 @@ def _selector_read_hook(state: Any) -> None:
         if offset < item.offset + item.size_bytes and item.offset < offset + size:
             expression = state.inspect.reg_read_expr
             if expression is not None and expression.symbolic:
-                if name in state.globals.get("_eq_selector_assignments", {}) and name in _SELECTOR_MASKS:
+                if name in _globals(state).get("_eq_selector_assignments", {}) and name in _SELECTOR_MASKS:
                     # A modular selector retains its raw counter high bits.
                     # VEX computes its slot modulo8, simplifying the low bits.
                     continue
-                if name in state.globals.get("_eq_selector_assignments", {}):
+                if name in _globals(state).get("_eq_selector_assignments", {}):
                     raise Amd64AdapterError(
                         f"selector {name} became symbolic inside one instruction; exact splitting unavailable")
                 raise _SelectorSplitRequired(name)
 
 
 def fresh_instruction_state(
-    project: Any, source: int, *, selector_assignments: Mapping[str, int] | None = None,
-) -> Any:
+    project: _angr.Project, source: int, *, selector_assignments: Mapping[str, int] | None = None,
+) -> AMD64State:
     """Create the canonical symbolic pre-state for one real instruction."""
 
     source = _u64(source, "source")
@@ -499,7 +529,7 @@ def fresh_instruction_state(
         raise Amd64AdapterError(
             f"unexpected architecture: {project.arch.name}/{project.arch.bits}"
         )
-    state = project.factory.blank_state(addr=source)
+    state = cast(AMD64State, project.factory.blank_state(addr=source))
     state.options.add(_angr.options.NO_IP_CONCRETIZATION)
     state.options.add(_angr.options.PRODUCE_ZERODIV_SUCCESSORS)
     state.options.add(_angr.options.TRACK_MEMORY_ACTIONS)
@@ -510,7 +540,7 @@ def fresh_instruction_state(
     layout = architecture_layout(project.arch)
     if layout != AMD64_LAYOUT:
         raise Amd64AdapterError("project architecture layout differs from canonical declaration layout")
-    state.globals["_eq_architecture_layout"] = layout
+    _globals(state)["_eq_architecture_layout"] = layout
     for item in layout.storage:
         if item.name in NORMALIZED_AMD64_FLAGS:
             continue
@@ -534,41 +564,41 @@ def fresh_instruction_state(
             chosen = (symbol & ((1 << item.bits) - 1 - mask)) | selected
         state.registers.store(item.offset, chosen, size=item.size_bytes,
                               endness=project.arch.register_endness)
-    state.globals["_eq_selector_assignments"] = assignments
-    state.globals["_eq_capture_selectors"] = True
-    state.inspect.b("reg_read", when=_angr.BP_AFTER, action=_selector_read_hook)
+    _globals(state)["_eq_selector_assignments"] = assignments
+    _globals(state)["_eq_capture_selectors"] = True
+    state.inspect.b(EventType.REG_READ, when=_angr.BP_AFTER, action=_selector_read_hook)
 
     flag_bvs = _seed_flag_bvs()
     state.regs.cc_op = _claripy.BVV(_AMD64_OP_COPY, 64)
     state.regs.cc_dep1 = _initial_cc_dep1(flag_bvs)
     state.regs.cc_dep2 = _claripy.BVV(0, 64)
     state.regs.cc_ndep = _claripy.BVV(0, 64)
-    state.globals["_eq_flag_bvs"] = flag_bvs
-    state.globals["_eq_memory_expr"] = canonical_memory()
-    state.globals["_eq_memory_reads"] = {}
-    state.globals["_eq_memory_writes"] = ()
+    _globals(state)["_eq_flag_bvs"] = flag_bvs
+    _globals(state)["_eq_memory_expr"] = canonical_memory()
+    _globals(state)["_eq_memory_reads"] = {}
+    _globals(state)["_eq_memory_writes"] = ()
     state.inspect.b(
-        "address_concretization",
+        EventType.ADDRESS_CONCRETIZATION,
         when=_angr.BP_BEFORE,
         action=_preserve_symbolic_memory_addresses,
     )
     state.inspect.b(
-        "mem_read",
+        EventType.MEM_READ,
         when=_angr.BP_BEFORE,
         action=_memory_read_hook,
     )
     state.inspect.b(
-        "mem_write",
+        EventType.MEM_WRITE,
         when=_angr.BP_AFTER,
         action=_memory_write_hook,
     )
     return state
 
 
-def _resolve_memory_reads(
-    expression: z3.ExprRef,
-    reads: Mapping[str, tuple[Any, int, z3.ArrayRef]],
-) -> z3.ExprRef:
+def _resolve_memory_reads[T: z3.ExprRef](
+    expression: T,
+    reads: Mapping[str, MemoryRead],
+) -> T:
     replacements: list[tuple[z3.ExprRef, z3.ExprRef]] = []
     for name, (address, size, memory_at_read) in reads.items():
         address_z3 = claripy_to_z3(address)
@@ -589,22 +619,22 @@ def _resolve_memory_reads(
 
 
 def _post_flag_updates(
-    post: Any,
+    post: AMD64State,
     source: int,
-    reads: Mapping[str, tuple[Any, int, z3.ArrayRef]],
+    reads: Mapping[str, MemoryRead],
 ) -> dict[str, z3.ExprRef]:
     from angr.errors import SimCCallError, SimError
 
     errors: tuple[type[BaseException], ...] = (SimError, SimCCallError)
     try:
-        from angr.errors import CCallMultivaluedException
+        CCallMultivaluedException = getattr(importlib.import_module("angr.errors"), "CCallMultivaluedException")
 
         errors += (CCallMultivaluedException,)
-    except ImportError:
+    except AttributeError:
         pass
 
     try:
-        post_rflags = post.regs.rflags
+        post_rflags = cast(_claripy.ast.BV, post.regs.rflags)
     except errors as exc:
         raise Amd64AdapterError(
             f"instruction at {source:#x} has unsupported flag state"
@@ -622,8 +652,8 @@ def _post_flag_updates(
     return updates
 
 
-def _post_updates(post: Any, source: int) -> dict[str, z3.ExprRef]:
-    reads = post.globals.get("_eq_memory_reads", {})
+def _post_updates(post: AMD64State, source: int) -> dict[str, z3.ExprRef]:
+    reads = _globals(post).get("_eq_memory_reads", {})
     updates: dict[str, z3.ExprRef] = {}
     for item in AMD64_LAYOUT.storage:
         if item.name in NORMALIZED_AMD64_FLAGS or item.name == AMD64_LAYOUT.ip_view:
@@ -637,8 +667,8 @@ def _post_updates(post: Any, source: int) -> dict[str, z3.ExprRef]:
     return updates
 
 
-def _resolved_writes(post: Any) -> tuple[MemoryWrite, ...]:
-    reads = post.globals.get("_eq_memory_reads", {})
+def _resolved_writes(post: AMD64State) -> tuple[MemoryWrite, ...]:
+    reads = _globals(post).get("_eq_memory_reads", {})
     return tuple(
         MemoryWrite(
             _resolve_memory_reads(write.address, reads),
@@ -647,18 +677,18 @@ def _resolved_writes(post: Any) -> tuple[MemoryWrite, ...]:
             _resolve_memory_reads(write.condition, reads)
             if write.condition is not None else None,
         )
-        for write in post.globals.get("_eq_memory_writes", ())
+        for write in _globals(post).get("_eq_memory_writes", ())
     )
 
 
 def _symbolic_target_update(
-    post: Any,
+    post: AMD64State,
     updates: dict[str, z3.ExprRef],
 ) -> tuple[z3.BitVecRef, int | None]:
     target = _resolve_memory_reads(
         claripy_to_z3(post.registers.load(post.arch.ip_offset, size=post.arch.bytes,
                                        endness=post.arch.register_endness)),
-        post.globals.get("_eq_memory_reads", {}),
+        _globals(post).get("_eq_memory_reads", {}),
     )
     if not z3.is_bv(target) or target.size() != 64:
         raise Amd64AdapterError("instruction target is not BV64")
@@ -693,7 +723,7 @@ def _architectural_fault_kind(mnemonic: str, jumpkind: str) -> str | None:
     return None
 
 
-def angr_successors_checked(project, state, source, vex):
+def angr_successors_checked(project: _angr.Project, state: AMD64State, source: int, vex: _PsadbwEngine | None) -> tuple[AMD64State, ...]:
     capture = _EngineFallbackCapture()
     logger = logging.getLogger("angr.engines.vex.claripy.irop")
     logger.addHandler(capture)
@@ -708,16 +738,16 @@ def angr_successors_checked(project, state, source, vex):
     finally:
         logger.removeHandler(capture)
     for post in posts:
-        post.globals["_eq_capture_selectors"] = False
+        _globals(post)["_eq_capture_selectors"] = False
     return tuple(posts)
 
 
-def normalize_outcomes(source, mnemonic, successors):
+def normalize_outcomes(source: int, mnemonic: str, successors: tuple[AMD64State, ...]) -> InstructionOutcomeFamily:
     if not successors:
         raise Amd64AdapterError(f"instruction at {source:#x} has no outcomes")
     outcomes = []
     for outcome_id, post in enumerate(successors):
-        reads = post.globals.get("_eq_memory_reads", {})
+        reads = _globals(post).get("_eq_memory_reads", {})
         constraints = [
             _resolve_memory_reads(claripy_to_z3(c), reads)
             for c in post.solver.constraints
@@ -728,20 +758,22 @@ def normalize_outcomes(source, mnemonic, successors):
         writes = _resolved_writes(post)
         if writes:
             updates[MEMORY_NAME] = _resolve_memory_reads(
-                post.globals["_eq_memory_expr"], reads,
+                _globals(post)["_eq_memory_expr"], reads,
             )
         target, target_value = _symbolic_target_update(post, updates)
+        jumpkind = post.history.jumpkind
+        assert jumpkind is not None
         outcomes.append(InstructionOutcome(
             outcome_id=outcome_id,
             guard=guard,
             updates=updates,
             target=target,
             target_value=target_value,
-            jumpkind=post.history.jumpkind,
+            jumpkind=jumpkind,
             writes=writes,
             fault_kind=_architectural_fault_kind(
                 mnemonic,
-                post.history.jumpkind,
+                jumpkind,
             ),
         ))
     return InstructionOutcomeFamily(source, source_rip_guard(source), tuple(outcomes))

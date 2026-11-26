@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
-from typing import Any
+from ._records import Block, Instruction
 
 
 class CfgBlockValidationError(ValueError):
@@ -12,11 +12,11 @@ class CfgBlockValidationError(ValueError):
 
 
 def instruction_index(
-    blocks: Iterable[Mapping[str, Any]],
-) -> dict[int, dict[str, Any]]:
+    blocks: Iterable[Block],
+) -> dict[int, Instruction]:
     """Index decoded instructions by start address, sharing identical records."""
 
-    records: dict[int, dict[str, Any]] = {}
+    records: dict[int, Instruction] = {}
     for block in blocks:
         for instruction in block["instructions"]:
             address = instruction["address"]
@@ -30,14 +30,14 @@ def instruction_index(
 
 
 def ordered_instruction_records(
-    blocks: Iterable[Mapping[str, Any]],
-) -> tuple[dict[str, Any], ...]:
+    blocks: Iterable[Block],
+) -> tuple[Instruction, ...]:
     records = instruction_index(blocks)
     return tuple(records[address] for address in sorted(records))
 
 
 def successor_index(
-    blocks: Iterable[Mapping[str, Any]],
+    blocks: Iterable[Block],
 ) -> dict[int, tuple[int, ...]]:
     """Union CFG successors for each instruction address across its blocks."""
 
@@ -57,7 +57,7 @@ def validate_block_partition(
     root_name: str,
     entry: int,
     extent_end: int,
-    blocks: list[dict[str, Any]],
+    blocks: list[Block],
 ) -> None:
     """Validate rooted CFG records without requiring disjoint byte ranges."""
 

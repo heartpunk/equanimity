@@ -8,8 +8,10 @@ from enum import Enum
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Callable
+from typing import Protocol, Callable, cast
+from cle.backends.elf import ELF
 from types import SimpleNamespace
+from ._records import Inventory, Root, Ranges, IndirectSite
 
 import capstone
 import angr
@@ -38,7 +40,7 @@ class PinnedBinary:
     """The exact artifact, manifest, and sole Angr project for one run."""
 
     artifact: Path
-    manifest: dict[str, Any]
+    manifest: Inventory
     project: angr.Project
 
 
@@ -127,7 +129,16 @@ def exact_symbol_inventory_policy(
     )
 
 
-def _function_symbol_at(project: angr.Project, address: int) -> Any | None:
+class _FunctionSymbol(Protocol):
+    @property
+    def name(self) -> str: ...
+    @property
+    def size(self) -> int: ...
+    @property
+    def rebased_addr(self) -> int: ...
+
+
+def _function_symbol_at(project: angr.Project, address: int) -> _FunctionSymbol | None:
     """Choose one exact, sized in-object function symbol at an address."""
 
     image = project.loader.main_object
@@ -162,7 +173,7 @@ def _function_symbol_at(project: angr.Project, address: int) -> Any | None:
     return best
 
 
-def _function_symbol_named(project: angr.Project, name: str) -> Any | None:
+def _function_symbol_named(project: angr.Project, name: str) -> _FunctionSymbol | None:
     """Resolve one sized function definition owned by the main image."""
 
     candidates = [
@@ -180,7 +191,7 @@ def _function_symbol_named(project: angr.Project, name: str) -> Any | None:
     return candidates[0] if candidates else None
 
 
-def code_regions(root: dict[str, Any]) -> tuple[tuple[int, int], ...]:
+def code_regions(root: Root) -> tuple[tuple[int, int], ...]:
     """Return allowed half-open code ranges, preserving recovered gaps."""
     entry = root["address"]
     end = entry + root["size"]
@@ -209,7 +220,7 @@ def code_regions(root: dict[str, Any]) -> tuple[tuple[int, int], ...]:
     return tuple(merged)
 
 
-def linear_instructions(project, root):
+def linear_instructions(project: angr.Project, root: Root) -> list[capstone.CsInsn]:
     instructions = []
     for start, end in code_regions(root):
         raw = project.loader.memory.load(start, end - start)
@@ -224,8 +235,8 @@ def inventory_project(
     project: angr.Project,
     artifact: Path,
     policy: InventoryPolicy,
-    *, code_ranges=None,
-) -> dict[str, Any]:
+    *, code_ranges: Ranges | None = None,
+) -> Inventory:
     """Build the stable rooted inventory from an already-loaded image."""
 
     image = project.loader.main_object
@@ -236,7 +247,7 @@ def inventory_project(
     if policy.require_pic and not image.pic:
         raise InventoryError("extractor artifact must be a PIE")
 
-    symbols = {}
+    symbols: dict[str, _FunctionSymbol] = {}
     for obj in project.loader.all_objects:
         for symbol in obj.symbols:
             if symbol.name and symbol.size > 0:
@@ -245,7 +256,7 @@ def inventory_project(
                     key = f"{Path(obj.binary).name}:{symbol.name}"
                 symbols[key] = symbol
 
-    roots: dict[str, Any] = {}
+    roots: dict[str, Root] = {}
     root_at_address: dict[int, tuple[str, str]] = {}
     pending: list[str] = []
     for root in policy.root_names:
@@ -264,7 +275,7 @@ def inventory_project(
         pending.append(root)
 
     plt_at_address: dict[int, tuple[str, ...]] = {}
-    for name, address in image.plt.items():
+    for name, address in cast(ELF, image).plt.items():
         plt_at_address.setdefault(address, ())
         plt_at_address[address] = tuple(
             sorted((*plt_at_address[address], name))
@@ -284,7 +295,7 @@ def inventory_project(
         primitive_boundaries[primitive] = addresses[0]
 
     call_graph: dict[str, Counter[str]] = {}
-    indirect_jumps: dict[str, list[dict[str, Any]]] = {}
+    indirect_jumps: dict[str, list[IndirectSite]] = {}
     visited: set[str] = set()
 
     while pending:
@@ -316,7 +327,7 @@ def inventory_project(
                     if operand.type == capstone.x86.X86_OP_IMM
                     else None
                 )
-                local = root_at_address.get(encoded_target)
+                local = root_at_address.get(encoded_target) if encoded_target is not None else None
                 if local is None and encoded_target is not None and policy.discover_direct_targets:
                     local_symbol = _function_symbol_at(project, encoded_target)
                     if local_symbol is not None and not policy.open_transfers and local_symbol.name.startswith("plt:"):
@@ -346,7 +357,7 @@ def inventory_project(
                         )
                         pending.append(local_id)
                         local = (local_id, local_symbol.name)
-                plt_names = plt_at_address.get(encoded_target, ())
+                plt_names = plt_at_address.get(encoded_target, ()) if encoded_target is not None else ()
                 if local is None and len(plt_names) == 1 and policy.discover_direct_targets:
                     self_plt_symbol = _function_symbol_named(project, plt_names[0])
                     if self_plt_symbol is not None:
@@ -419,7 +430,7 @@ def inventory_project(
 
     if code_ranges and set(code_ranges) - roots.keys():
         raise InventoryError("code ranges supplied for unknown root")
-    result = {
+    result: Inventory = {
         "arch": project.arch.name,
         "bits": project.arch.bits,
         "call_graph": {
@@ -441,10 +452,11 @@ def inventory_project(
     if policy.open_transfers:
         result["open_transfers"] = True
     if policy.open_transfers:
-        for root in roots.values():
-            obj = project.loader.find_object_containing(root["address"])
-            root["image_sha256"] = hashlib.sha256(Path(obj.binary).read_bytes()).hexdigest()
-            root["object_path"] = str(obj.binary)
+        for root_record in roots.values():
+            owner = project.loader.find_object_containing(root_record["address"])
+            assert owner is not None
+            root_record["image_sha256"] = hashlib.sha256(Path(owner.binary).read_bytes()).hexdigest()
+            root_record["object_path"] = str(owner.binary)
     return result
 
 
