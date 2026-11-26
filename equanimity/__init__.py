@@ -15,6 +15,7 @@ from ayxg.z3 import expr_from_z3, typed_conversion_cache
 
 from ._architecture import ArchitectureRecord, architecture_layout
 from ._binary_inventory import InventoryPolicy, PinnedBinary, exact_symbol_inventory_policy
+from ._debuginfod import Debuginfod
 from ._cfgfast import MapRequest, MapImage, FastCFGRequest, CFGFastAnalysis, ControlFlow
 from ._cfg_blocks import instruction_index
 from ._loaded_image import loaded_image_data
@@ -29,7 +30,7 @@ from .results import Catalog, Occurrence, Outcome, StepResult, Write
 from .stages import Engine
 
 __all__ = ["Equanimity", "LoadRequest", "Image", "InventoryPolicy", "exact_symbol_inventory_policy",
-           "MapRequest", "FastImage", "FastEquanimity", "ControlFlow", "Catalog", "Occurrence", "Outcome", "StepResult", "Write"]
+           "Debuginfod", "MapRequest", "FastImage", "FastEquanimity", "ControlFlow", "Catalog", "Occurrence", "Outcome", "StepResult", "Write"]
 
 
 @dataclass(frozen=True, eq=False)

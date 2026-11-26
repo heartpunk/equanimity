@@ -1,6 +1,7 @@
 """Stock CFGFast stages over the original mapped ELF objects."""
 from dataclasses import dataclass
 from pathlib import Path
+from ._debuginfod import Debuginfod
 from ._tables import sized_table_targets
 
 import angr
@@ -17,11 +18,13 @@ class MapRequest:
     objects: Path | None = None
     debug_symbols: Path | None = None
     debug_store: Path = Path("/usr/lib/debug")
+    debuginfod: Debuginfod = Debuginfod.OFF
 
 
 class MapImage(RuntimePhase[MapRequest, angr.Project]):
     def perform(self, engine: Engine, q: MapRequest) -> angr.Project:
-        return load_object_set(q.artifact, q.objects, debug_symbols=q.debug_symbols, debug_store=q.debug_store)
+        return load_object_set(q.artifact, q.objects, debug_symbols=q.debug_symbols, debug_store=q.debug_store,
+                               debuginfod=q.debuginfod)
 
 
 @dataclass(frozen=True)

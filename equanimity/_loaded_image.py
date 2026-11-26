@@ -5,6 +5,8 @@ from typing import Protocol, cast
 import hashlib
 import json
 from pathlib import Path
+from . import _debuginfod
+from ._debuginfod import Debuginfod
 from ._records import LoadedImage, ObjectRecord, RelocationRecord, Segment, SkippedRelocation, UndefinedBytes
 from cle.backends.backend import Backend
 from elftools.elf.elffile import ELFFile
@@ -63,23 +65,35 @@ def _build_id(path: Path) -> str | None:
     return None
 
 
-def _debug_companion(artifact: Path, explicit: Path | None, store: Path | None) -> Path | None:
-    if explicit is None and (store is None or not (store / ".build-id").is_dir()):
+def _debug_companion(artifact: Path, explicit: Path | None, store: Path | None,
+                     lookup: Debuginfod) -> Path | None:
+    local = store / ".build-id" if store is not None else None
+    if explicit is None and lookup == Debuginfod.OFF and (local is None or not local.is_dir()):
         return None
     identity = _build_id(artifact)
-    if explicit is None:
-        if store is None or not identity:
+    candidate = explicit
+    if candidate is None:
+        if not identity:
             return None
-        explicit = store / ".build-id" / identity[:2] / (identity[2:] + ".debug")
-        if not explicit.is_file():
-            return None
-    if not identity or _build_id(explicit) != identity:
-        raise ValueError(f"debug companion build ID mismatch: {explicit}")
-    return explicit
+        if local is not None:
+            cached = local / identity[:2] / (identity[2:] + ".debug")
+            if cached.is_file():
+                candidate = cached
+        if candidate is None:
+            url = _debuginfod.endpoint(lookup)
+            if url is None:
+                return None
+            candidate = _debuginfod.resolve(identity, url)
+            if candidate is None:
+                return None
+    if _build_id(candidate) != identity or not identity:
+        raise ValueError(f"debug companion build ID mismatch: {candidate}")
+    return candidate
 
 
 def load_object_set(artifact: Path, specification: Path | None = None, *,
-                    debug_symbols: Path | None = None, debug_store: Path | None = None) -> angr.Project:
+                    debug_symbols: Path | None = None, debug_store: Path | None = None,
+                    debuginfod: Debuginfod = Debuginfod.OFF) -> angr.Project:
     """No dependency searching or SimProcedure substitution; exact object set."""
     objects = json.loads(specification.read_text()) if specification else []
     paths: list[str] = []
@@ -92,7 +106,7 @@ def load_object_set(artifact: Path, specification: Path | None = None, *,
             raise ValueError(f"duplicate object in specification: {path}")
         paths.append(str(path))
         options[str(path)] = {'base_addr': record['base_addr']}
-    companion = _debug_companion(artifact, debug_symbols, debug_store)
+    companion = _debug_companion(artifact, debug_symbols, debug_store, debuginfod)
     project = angr.Project(str(artifact), auto_load_libs=False,
         use_sim_procedures=False, load_options={'force_load_libs': paths, 'lib_opts': options,
             'main_opts': {'debug_symbols': str(companion)} if companion else {}, 'load_debug_info': False})
