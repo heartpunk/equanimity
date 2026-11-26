@@ -45,3 +45,13 @@ class PsadbwNativeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_avx_psadbw_uses_same_scoped_helper(tmp_path):
+    # VPSADBW ymm0, ymm1, ymm2. Four independent eight-byte sums.
+    _, _, _, step, v, ctx = fixture(tmp_path/"vpsadbw", "c5f5f6c2c3")
+    post = expr_to_z3(step.outcomes[0].updates["zmm0"], v, ctx)
+    result = z3.simplify(z3.substitute(post,
+        (v["zmm1"], z3.BitVecVal(0, 512, ctx)),
+        (v["zmm2"], z3.BitVecVal(2**256-1, 512, ctx))))
+    assert result.as_long() == sum(2040 << (64*i) for i in range(4))
