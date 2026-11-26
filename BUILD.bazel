@@ -24,6 +24,7 @@ py_test(
         exclude = [
             "tests/smoke.py",
             "tests/test_cfgfast.py",
+            "tests/test_debuginfod.py",
         ],
     ),
     data = glob(["tests/fixtures/**/*"]),
@@ -66,6 +67,7 @@ py_test(
         "tests/dispatch_elf.py",
         "tests/elf.py",
         "tests/test_cfgfast.py",
+        "tests/test_debuginfod.py",
     ],
     data = [
         ":cfg",
