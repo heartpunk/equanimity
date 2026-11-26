@@ -128,3 +128,42 @@ def test_gap_bytes_do_not_participate_in_load_discovery(tmp_path):
     write_fixture(path, [("gap", 0, b"\xeb\x01\x0f\xc3")])
     _, _, cfg = discover(path, "gap", ranges={"gap": [(PC, PC+2), (PC+3, PC+4)]})
     assert [o.canonical_address for o in cfg.occurrences] == [PC, PC+3]
+
+
+@pytest.mark.parametrize("symbol", ["ap_expr_yyrestart.cold", "ap_expr_yylex.cold"])
+def test_apache_exact_terminal(tmp_path, symbol):
+    import hashlib
+    directory = Path(__file__).parent/"fixtures/apache-httpd-2.4.69"
+    record = json.loads((directory/(symbol+".json")).read_text())
+    data = (directory/record["fixture_file"]).read_bytes()
+    assert hashlib.sha256(data).hexdigest() == record["fixture_sha256"]
+    entry = record["address"]
+    path = tmp_path/"cold"
+    write_fixture(path, [(symbol, entry % 4096, data)], base=(entry & ~4095)-4096)
+    api, image, cfg = discover(path, symbol)
+    site = cfg.occurrences[-1]
+    assert site.instruction_bytes == "0f0b"
+    assert site.canonical_address == entry + len(data) - 2
+    assert cfg.graph["roots"][symbol]["blocks"][-1]["successors"] == []
+    fault, = api.step(image, site).outcomes
+    assert (fault.fault_kind, fault.jumpkind, fault.target_value) == ("invalid_opcode", "Ijk_SigILL", site.canonical_address)
+
+
+@pytest.mark.parametrize("prefix", range(3))
+@pytest.mark.parametrize("tail", range(1,4))
+def test_overlapping_streams_share_occurrences(tmp_path, prefix, tail):
+    path = tmp_path/"overlap"
+    code = b"\x90"*prefix + b"\x74\x02\xb8" + b"\x90"*(4+tail) + b"\xc3"
+    write_fixture(path, [("_owner", 0, code)])
+    _, _, cfg = discover(path, "_owner")
+    starts = [o.canonical_address-PC for o in cfg.occurrences]
+    assert starts == [*range(prefix+1), prefix+2, *range(prefix+4,len(code))]
+    assert [o.static_occurrence_id for o in cfg.occurrences] == list(range(len(starts)))
+
+
+@pytest.mark.parametrize("ranges", [[], [(1, 2)], [(0, 3)]])
+def test_bad_recovered_range(tmp_path, ranges):
+    path = tmp_path/"range"
+    write_fixture(path, [("scope", 0, b"\x90\xc3")])
+    with pytest.raises(RuntimeError, match="code ranges|code range"):
+        discover(path, "scope", ranges={"scope": [(PC+a, PC+b) for a,b in ranges]})
