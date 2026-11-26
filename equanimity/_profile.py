@@ -178,7 +178,7 @@ def under_psadbw(frame):
     if outer is None or outer.request.site is not frame.request.site:
         return False
     insns = outer.request.block.capstone.insns
-    return len(insns) == 1 and insns[0].mnemonic == "psadbw"
+    return len(insns) == 1 and insns[0].mnemonic in {"psadbw", "vpsadbw"}
 
 
 @Aspect
