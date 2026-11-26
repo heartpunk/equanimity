@@ -11,17 +11,24 @@ class ConfirmedMiss(Exception):
     pass
 
 
-def _lookup_error(code: int, trace: bytes) -> Exception:
+def _lookup_error(code: int, trace: bytes, server_count: int) -> Exception:
     if code != errno.ENOENT:
         return OSError(code, os.strerror(code))
     # elfutils maps many HTTP and curl failures to ENOENT. Its verbose fd
     # includes libcurl's per-URL error; never emit request headers or URLs.
-    statuses = re.findall(rb"^url 0 The requested URL returned error: (\d{3})\b", trace, re.MULTILINE)
-    if statuses:
-        status = int(statuses[-1])
-        if status in (404, 410):
-            return ConfirmedMiss(f"HTTP {status}")
-        return RuntimeError(f"HTTP {status}")
+    misses: set[int] = set()
+    statuses: set[int] = set()
+    for index, detail in re.findall(rb"^url (\d+) ([^\n]+)", trace, re.MULTILINE):
+        response = re.fullmatch(rb"The requested URL returned error: (\d{3})", detail.strip())
+        if response is None:
+            continue
+        status = int(response[1])
+        if status not in (404, 410):
+            return RuntimeError(f"HTTP {status}")
+        misses.add(int(index))
+        statuses.add(status)
+    if server_count and misses == set(range(server_count)):
+        return ConfirmedMiss("HTTP " + "/".join(str(s) for s in sorted(statuses)))
     return RuntimeError("no artifact available; no confirmed HTTP miss (possibly cached)")
 
 
@@ -52,7 +59,7 @@ def lookup(identity: str) -> bytes:
             fd = lib.debuginfod_find_debuginfo(client, identity.encode("ascii"), 0, ctypes.byref(path))
             if fd < 0:
                 trace.seek(0)
-                raise _lookup_error(-fd, trace.read())
+                raise _lookup_error(-fd, trace.read(), len(os.environ["DEBUGINFOD_URLS"].split()))
             try:
                 if not path.value:
                     raise RuntimeError("libdebuginfod returned an empty cache path")

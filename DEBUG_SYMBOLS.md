@@ -16,9 +16,11 @@ bazel run //:cfg -- --cfg-backend=cfgfast --debuginfod=debian /path/to/program
 
 Choose the preset for the binary's origin: `debian`, `ubuntu`, `fedora`,
 `arch`, or `nixpkgs` (the local service on port 1949). Bare `--debuginfod`
-uses the first endpoint in `DEBUGINFOD_URLS`. An empty setting disables
-remote lookup. Each lookup contacts one configured endpoint and has a
-15-second deadline. The client uses the elfutils cache; `DEBUGINFOD_CACHE_PATH`
+passes the full space-separated `DEBUGINFOD_URLS` list to elfutils. Any
+configured server can supply the matching companion. An empty or unset list
+disables remote lookup. Each named preset selects only its own endpoint.
+The whole lookup has a 15-second deadline. A confirmed miss requires a
+404 or 410 from every configured server. The client uses the elfutils cache; `DEBUGINFOD_CACHE_PATH`
 can select a different cache directory.
 
 Python clients can pass `MapRequest(path, debuginfod=Debuginfod.DEBIAN)`.

@@ -17,7 +17,7 @@ def main() -> None:
     parser.add_argument("--debug-symbols", type=Path)
     parser.add_argument("--debug-store", type=Path, help="local directory containing .build-id")
     parser.add_argument("--debuginfod", type=Debuginfod, choices=list(Debuginfod), default=Debuginfod.OFF,
-                        help="bare flag uses the first DEBUGINFOD_URLS endpoint; =PRESET selects the binary origin")
+                        help="bare flag uses all configured DEBUGINFOD_URLS endpoints; =PRESET selects the binary origin")
     args = parser.parse_args(["--debuginfod=environment" if arg == "--debuginfod" else arg
                               for arg in sys.argv[1:]])
     summary: dict[str, object]

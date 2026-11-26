@@ -1,4 +1,4 @@
-"""Opt-in, single-origin debuginfod lookup with a process-wide deadline per request."""
+"""Opt-in debuginfod lookup with one deadline for the configured server list."""
 from enum import StrEnum
 import logging
 import os
@@ -32,12 +32,11 @@ def endpoint(choice: Debuginfod) -> str | None:
     if choice == Debuginfod.OFF:
         return None
     if choice == Debuginfod.ENVIRONMENT:
-        urls = os.environ.get("DEBUGINFOD_URLS", "").split()
-        if not urls:
+        urls = os.environ.get("DEBUGINFOD_URLS", "")
+        if not urls.strip():
             log.warning("debuginfod: DEBUGINFOD_URLS is unset or empty")
             return None
-        # The library queries a list concurrently. Send the ID to one origin.
-        return urls[0]
+        return urls
     return _PRESETS[choice]
 
 

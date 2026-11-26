@@ -66,7 +66,7 @@ def test_precedence_and_remote_verification(tmp_path: Path, monkeypatch: pytest.
     (Debuginfod.FEDORA, "https://debuginfod.fedoraproject.org/"),
     (Debuginfod.ARCH, "https://debuginfod.archlinux.org/"),
     (Debuginfod.NIXPKGS, "http://127.0.0.1:1949"),
-    (Debuginfod.ENVIRONMENT, "https://first.invalid/"),
+    (Debuginfod.ENVIRONMENT, "https://first.invalid/ https://second.invalid/"),
 ])
 def test_endpoint(choice: Debuginfod, expected: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DEBUGINFOD_URLS", "https://first.invalid/ https://second.invalid/")
@@ -111,7 +111,36 @@ def test_elfutils_ambiguous_enoent(status: int, miss: bool) -> None:
     import errno
     from equanimity._debuginfod_client import ConfirmedMiss, _lookup_error
     trace = f"url 0 The requested URL returned error: {status}\n".encode()
-    error = _lookup_error(errno.ENOENT, trace)
+    error = _lookup_error(errno.ENOENT, trace, 1)
     assert isinstance(error, ConfirmedMiss) is miss
     assert str(status) in str(error)
-    assert not isinstance(_lookup_error(errno.ENOENT, b""), ConfirmedMiss)
+    assert not isinstance(_lookup_error(errno.ENOENT, b"", 1), ConfirmedMiss)
+
+@pytest.mark.parametrize("second,miss", [
+    (b"The requested URL returned error: 410", True),
+    (b"The requested URL returned error: 503", False),
+    (b"Failed to connect", False),
+    (b"", False),
+])
+def test_all_servers_must_confirm_a_miss(second: bytes, miss: bool) -> None:
+    import errno
+    from equanimity._debuginfod_client import ConfirmedMiss, _lookup_error
+    trace = b"url 0 The requested URL returned error: 404\nurl 1 " + second + b"\n"
+    assert isinstance(_lookup_error(errno.ENOENT, trace, 2), ConfirmedMiss) is miss
+
+
+def test_environment_list_reaches_helper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    urls = "https://first.invalid/  https://second.invalid/"
+    monkeypatch.setenv("DEBUGINFOD_URLS", urls)
+    calls = []
+    def run(command: list[str], *, env: dict[str, str], capture_output: bool,
+            timeout: int, check: bool) -> subprocess.CompletedProcess[bytes]:
+        calls.append(env["DEBUGINFOD_URLS"])
+        return subprocess.CompletedProcess(command, 0, os.fsencode(fixture("fixture.debug")), b"")
+    monkeypatch.setattr(subprocess, "run", run)
+    api = Equanimity.for_backend("cfgfast")
+    image = api.load(MapRequest(fixture("fixture.runtime"), debug_store=tmp_path,
+                                debuginfod=Debuginfod.ENVIRONMENT))
+    flow = api.cfg(image)
+    assert flow.root is not None and flow.graph.get_any_node(flow.root + 16) is not None
+    assert calls == [urls]
