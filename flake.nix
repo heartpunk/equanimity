@@ -18,8 +18,7 @@
         pkgs = nixpkgs.legacyPackages.${system};
         python = ifrl.packages.${system}.angr-python;
         aspectlib = pkgs.python312Packages.aspectlib;
-      in {
-        default = pkgs.mkShell {
+        baseShell = pkgs.mkShell {
           packages = [ python pkgs.jdk21_headless pkgs.bazel_9 ];
           IFRL_ANGR_ENVIRONMENT = "${python}";
           PYTHONPATH = "${pkgs.python312.pkgs.makePythonPath [ aspectlib ]}:${ayxg}/python";
@@ -29,6 +28,12 @@
           JAVA_HOME = pkgs.jdk21_headless.home;
           PYTHONNOUSERSITE = "1";
         };
+      in {
+        default = baseShell;
+      } // pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+        debuginfod = baseShell.overrideAttrs (_: {
+          EQUANIMITY_LIBDEBUGINFOD = "${pkgs.elfutils}/lib/libdebuginfod.so.1";
+        });
       });
   };
 }
