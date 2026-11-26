@@ -15,13 +15,25 @@
   outputs = { nixpkgs, ifrl, ayxg, ... }: {
     devShells = nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-darwin" ] (system:
       let
-        pkgs = nixpkgs.legacyPackages.${system};
-        python = ifrl.packages.${system}.angr-python;
+        pkgs = import nixpkgs {
+          inherit system;
+          overlays = [ ifrl.overlays.angr ifrl.overlays.cosmic-ray ];
+        };
+        # Keep Hypothesis out of IFRL's shared interpreter for Bazel consumers.
+        python = pkgs.python312.withPackages (ps: [
+          ps.angr
+          ps.cosmic-ray
+          ps.coverage
+          ps.ipython
+          ps.pytest
+          ps.z3-solver
+        ]);
         aspectlib = pkgs.python312Packages.aspectlib;
         baseShell = pkgs.mkShell {
           packages = [ python pkgs.jdk21_headless pkgs.bazel_9 ];
           IFRL_ANGR_ENVIRONMENT = "${python}";
           PYTHONPATH = "${pkgs.python312.pkgs.makePythonPath [ aspectlib ]}:${ayxg}/python";
+          EQUANIMITY_TEST_PYTHONPATH = pkgs.python312.pkgs.makePythonPath [ pkgs.python312Packages.hypothesis ];
           EQUANIMITY_PYTHON = "${python}/bin/python3.12";
           EQUANIMITY_AYXG = "${ayxg}/python";
           EQUANIMITY_MYPY = "${pkgs.python312Packages.mypy}/bin/mypy";

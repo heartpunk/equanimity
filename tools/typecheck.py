@@ -9,8 +9,9 @@ def main() -> int:
     runfiles = Path(os.environ["TEST_SRCDIR"])
     project = runfiles / os.environ["TEST_WORKSPACE"]
     checker, = runfiles.glob("*equanimity_runtime/mypy")
-    # Source-only AYXG and Aspectlib are supplied as separate Bazel imports.
+    # These Bazel imports sit outside the interpreter's installed site-packages.
     extras = [str(path) for path in checker.parent.glob("site*") if (path / "ayxg").is_dir()]
+    extras.extend(str(path) for path in checker.parent.glob("testsite*") if (path / "hypothesis").is_dir())
     sources = sys.argv[1:]
     subprocess.run([str(checker), "--version"], check=True)
     return subprocess.run(
