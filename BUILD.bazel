@@ -18,7 +18,7 @@ py_library(
 
 py_test(
     name = "conformance",
-    srcs = glob(["tests/*.py"], exclude = ["tests/smoke.py"]),
+    srcs = glob(["tests/*.py"], exclude = ["tests/smoke.py", "tests/test_cfgfast.py"]),
     main = "tests/check.py",
     data = glob(["tests/fixtures/**/*"]),
     imports = ["tests"],
@@ -42,4 +42,17 @@ py_test(
         "@equanimity_runtime//:mypy",
     ],
     deps = ["@equanimity_runtime//:extras"],
+)
+
+test_suite(
+    name = "bullshit",
+    tests = [":conformance"],
+)
+
+py_test(
+    name = "cfgfast",
+    srcs = ["tests/check.py", "tests/test_cfgfast.py", "tests/elf.py", "tests/dispatch_elf.py"],
+    main = "tests/check.py",
+    imports = ["tests"],
+    deps = [":equanimity"],
 )
