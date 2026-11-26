@@ -66,6 +66,7 @@ def test_stock_split_symbols(tmp_path: Path) -> None:
     from hashlib import sha1
 
     root = Path(os.environ["TEST_SRCDIR"]) / os.environ["TEST_WORKSPACE"]
+    root = root / "tests" / "split_debug"
     runtime, debug = root / "fixture.runtime", root / "fixture.debug"
     api = Equanimity.for_backend("cfgfast")
     bare = api.cfg(api.load(MapRequest(runtime, debug_store=tmp_path)))

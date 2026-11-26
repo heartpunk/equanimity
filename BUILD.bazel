@@ -69,7 +69,9 @@ py_test(
     ],
     data = [
         ":cfg",
-        ":split_debug_fixture",
+        "tests/split_debug/fixture.debug",
+        "tests/split_debug/fixture.other",
+        "tests/split_debug/fixture.runtime",
     ] + glob(["tests/fixtures/**/*"]),
     imports = ["tests"],
     main = "tests/check.py",
@@ -81,26 +83,4 @@ py_binary(
     srcs = ["tools/cfg.py"],
     main = "tools/cfg.py",
     deps = [":equanimity"],
-)
-
-genrule(
-    name = "split_debug_fixture",
-    srcs = ["tests/split_debug/fixture.s"],
-    outs = [
-        "fixture.runtime",
-        "fixture.debug",
-        "fixture.other",
-    ],
-    cmd = """
-        $(location @equanimity_runtime//:as) --64 -o $(@D)/fixture.o $<
-        $(location @equanimity_runtime//:ld) --build-id=sha1 -o $(@D)/fixture.full $(@D)/fixture.o
-        $(location @equanimity_runtime//:objcopy) --only-keep-debug $(@D)/fixture.full $(location fixture.debug)
-        $(location @equanimity_runtime//:objcopy) --strip-all $(@D)/fixture.full $(location fixture.runtime)
-        $(location @equanimity_runtime//:ld) --build-id=0x01234567 -o $(location fixture.other) $(@D)/fixture.o
-    """,
-    tools = [
-        "@equanimity_runtime//:as",
-        "@equanimity_runtime//:ld",
-        "@equanimity_runtime//:objcopy",
-    ],
 )
