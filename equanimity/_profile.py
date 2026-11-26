@@ -58,7 +58,7 @@ class HintRequest:
 
 
 class Load(RuntimePhase[LoadRequest, PinnedBinary]):
-    def run(self, engine: Engine, q: LoadRequest) -> PinnedBinary:
+    def perform(self, engine: Engine, q: LoadRequest) -> PinnedBinary:
         if q.provider_manifest is not None and (q.objects is not None or q.code_ranges):
             raise ValueError("provider manifest requires its own object and scope policy")
         if q.provider_manifest is not None:
@@ -69,19 +69,19 @@ class Load(RuntimePhase[LoadRequest, PinnedBinary]):
 
 
 class FreshState(Stage[AttemptRequest, AMD64State]):
-    def run(self, engine: Engine, q: AttemptRequest) -> AMD64State:
+    def perform(self, engine: Engine, q: AttemptRequest) -> AMD64State:
         return fresh_instruction_state(
             q.site.image.project, q.site.pc, selector_assignments=dict(q.selectors),
         )
 
 
 class SelectVexEngine(Stage[AttemptRequest, _PsadbwEngine | None]):
-    def run(self, engine: Engine, q: AttemptRequest) -> _PsadbwEngine | None:
+    def perform(self, engine: Engine, q: AttemptRequest) -> _PsadbwEngine | None:
         return None   # use angr's regular engine
 
 
 class AngrAttempt(Stage[AttemptRequest, tuple[AMD64State, ...]]):
-    def run(self, engine: Engine, q: AttemptRequest) -> tuple[AMD64State, ...]:
+    def perform(self, engine: Engine, q: AttemptRequest) -> tuple[AMD64State, ...]:
         pre = engine.call(FreshState, q)
         vex = engine.call(SelectVexEngine, q)
         return angr_successors_checked(q.site.image.project, pre, q.site.pc, vex)
@@ -94,7 +94,7 @@ class FailedAttempt:
 
 
 class AttemptFailed(Stage[FailedAttempt, tuple[AMD64State, ...]]):
-    def run(self, engine: Engine, q: FailedAttempt) -> tuple[AMD64State, ...]:
+    def perform(self, engine: Engine, q: FailedAttempt) -> tuple[AMD64State, ...]:
         raise q.error  # default, when no recovery rule applies
 
 
@@ -105,7 +105,7 @@ class Lifted:
 
 
 class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
-    def run(self, engine: Engine, q: Lifted) -> InstructionOutcomeFamily:
+    def perform(self, engine: Engine, q: Lifted) -> InstructionOutcomeFamily:
         pc, block = q.site.pc, q.block
         if block.vex.instructions != 1 or len(block.capstone.insns) != 1:
             raise Amd64AdapterError(f"expected one instruction at {pc:#x}")
@@ -114,19 +114,19 @@ class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
 
 
 class Step(RuntimePhase[At, InstructionOutcomeFamily]):
-    def run(self, engine: Engine, q: At) -> InstructionOutcomeFamily:
+    def perform(self, engine: Engine, q: At) -> InstructionOutcomeFamily:
         pc = _u64(q.pc, "source")
         block = q.image.project.factory.block(pc, num_inst=1)
         return engine.call(ExecuteLifted, Lifted(q, block))
 
 
 class DispatchHints(Analysis[HintRequest, tuple[int, ...]]):
-    def run(self, engine: Engine, q: HintRequest) -> tuple[int, ...]:
+    def perform(self, engine: Engine, q: HintRequest) -> tuple[int, ...]:
         return ()
 
 
 class CFGAnalysis(Analysis[CFGRequest, Graph]):
-    def run(self, engine: Engine, q: CFGRequest) -> Graph:
+    def perform(self, engine: Engine, q: CFGRequest) -> Graph:
         def hints(instructions: list[Instruction]) -> tuple[int, ...]:
             return engine.call(DispatchHints, HintRequest(q.image, tuple(instructions)))
 

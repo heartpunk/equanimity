@@ -9,7 +9,7 @@ from typing import Any, cast
 
 class Stage[Q, R](ABC):
     @abstractmethod
-    def run(self, engine: Engine, request: Q) -> R: ...
+    def perform(self, engine: Engine, request: Q) -> R: ...
 
 
 class RuntimePhase[Q, R](Stage[Q, R]):
@@ -55,12 +55,12 @@ type BoundRun = Callable[[Engine, object], object]
 def wrap(next_run: BoundRun, rule: Rule[Any, Any]) -> BoundRun:
     advised = rule.around(next_run)
 
-    def run(engine: Engine, request: object) -> object:
+    def perform(engine: Engine, request: object) -> object:
         here = current.get()
         assert here is not None
         return (advised if rule.matches(here) else next_run)(engine, request)
 
-    return run
+    return perform
 
 
 class Engine:
@@ -72,16 +72,16 @@ class Engine:
             kind = type(stage)
             if kind in self._bound:
                 raise ValueError(f"duplicate stage class: {kind}")
-            run: BoundRun = stage.run
+            perform: BoundRun = stage.perform
             for rule in reversed(rules):
                 if isinstance(stage, rule.stage):
-                    run = wrap(run, rule)
-            self._bound[kind] = stage, run
+                    perform = wrap(perform, rule)
+            self._bound[kind] = stage, perform
 
     def call[Q, R](self, kind: type[Stage[Q, R]], request: Q) -> R:
-        stage, run = self._bound[kind]
+        stage, perform = self._bound[kind]
         token = current.set(Invocation(stage, request, current.get()))
         try:
-            return cast(R, run(self, request))
+            return cast(R, perform(self, request))
         finally:
             current.reset(token)

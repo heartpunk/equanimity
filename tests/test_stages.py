@@ -35,13 +35,13 @@ def test_nested_advice_and_restoration() -> None:
     seen = []
 
     class Inner(Stage[int, int]):
-        def run(self, engine: Engine, request: int) -> int:
+        def perform(self, engine: Engine, request: int) -> int:
             if request < 0:
                 raise ValueError(request)
             return request + 1
 
     class Outer(Stage[int, int]):
-        def run(self, engine: Engine, request: int) -> int:
+        def perform(self, engine: Engine, request: int) -> int:
             return engine.call(Inner, request)
 
     @Aspect
