@@ -12,6 +12,8 @@ import pyvex
 from ._amd64_terminals import is_ud2_no_decode_terminal
 from ._binary_inventory import (
     InventoryError,
+    code_regions,
+    linear_instructions as decode_regions,
     PinnedBinary,
 )
 from ._cfg_blocks import (
@@ -20,45 +22,8 @@ from ._cfg_blocks import (
 )
 
 
-def _code_regions(root: dict[str, Any]) -> tuple[tuple[int, int], ...]:
-    """Return allowed half-open code ranges, preserving recovered gaps."""
-    entry = root["address"]
-    end = entry + root["size"]
-    raw = root.get("code_ranges")
-    if raw is None:
-        return ((entry, end),)
-    if not isinstance(raw, list) or not raw:
-        raise InventoryError("recovered code ranges must be nonempty")
-    regions: list[tuple[int, int]] = []
-    for pair in raw:
-        if (not isinstance(pair, (list, tuple)) or len(pair) != 2
-                or any(type(value) is not int for value in pair)):
-            raise InventoryError("invalid recovered code range")
-        start, stop = pair
-        if not (entry <= start < stop <= end):
-            raise InventoryError("recovered code range leaves root extent")
-        regions.append((start, stop))
-    merged: list[tuple[int, int]] = []
-    for start, stop in sorted(regions):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(stop, merged[-1][1]))
-        else:
-            merged.append((start, stop))
-    if merged[0][0] != entry:
-        raise InventoryError("recovered code ranges omit entry")
-    return tuple(merged)
-
-
 def _region_end(regions: tuple[tuple[int, int], ...], address: int) -> int | None:
     return next((end for start, end in regions if start <= address < end), None)
-
-
-def _linear_code_instructions(pinned: PinnedBinary, root: dict[str, Any]) -> list[Any]:
-    instructions = []
-    for start, end in _code_regions(root):
-        code = pinned.project.loader.memory.load(start, end - start)
-        instructions.extend(pinned.project.arch.capstone.disasm(code, start))
-    return instructions
 
 
 def _instruction_records(
@@ -336,8 +301,8 @@ def _recover_open_jump_tables(
     if pinned.project.arch.name != "AMD64":
         return {}
     entry = root["address"]
-    regions = _code_regions(root)
-    instructions = _linear_code_instructions(pinned, root)
+    regions = code_regions(root)
+    instructions = linear_instructions(pinned.project, root)
     boundaries = {item.address for item in instructions}
     obj = pinned.project.loader.find_object_containing(entry)
     objects: dict[int, set[int]] = {}
@@ -437,7 +402,7 @@ def _walk_function(
 
     entry = root["address"]
     extent_end = entry + root["size"]
-    regions = _code_regions(root)
+    regions = code_regions(root)
     queue = [entry]
     seen: set[int] = set()
     blocks: list[dict[str, Any]] = []
@@ -445,7 +410,7 @@ def _walk_function(
     walked_indirect_sites: set[int] = set()
     discovered_stop_points: set[int] = set()
 
-    linear_instructions = _linear_code_instructions(pinned, root)
+    linear_instructions = decode_regions(pinned.project, root)
     stop_points = {
         target
         for targets in jump_tables.values()

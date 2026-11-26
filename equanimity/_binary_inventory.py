@@ -180,10 +180,51 @@ def _function_symbol_named(project: angr.Project, name: str) -> Any | None:
     return candidates[0] if candidates else None
 
 
+def code_regions(root: dict[str, Any]) -> tuple[tuple[int, int], ...]:
+    """Return allowed half-open code ranges, preserving recovered gaps."""
+    entry = root["address"]
+    end = entry + root["size"]
+    raw = root.get("code_ranges")
+    if raw is None:
+        return ((entry, end),)
+    if not isinstance(raw, list) or not raw:
+        raise InventoryError("recovered code ranges must be nonempty")
+    regions: list[tuple[int, int]] = []
+    for pair in raw:
+        if (not isinstance(pair, (list, tuple)) or len(pair) != 2
+                or any(type(value) is not int for value in pair)):
+            raise InventoryError("invalid recovered code range")
+        start, stop = pair
+        if not (entry <= start < stop <= end):
+            raise InventoryError("recovered code range leaves root extent")
+        regions.append((start, stop))
+    merged: list[tuple[int, int]] = []
+    for start, stop in sorted(regions):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(stop, merged[-1][1]))
+        else:
+            merged.append((start, stop))
+    if merged[0][0] != entry:
+        raise InventoryError("recovered code ranges omit entry")
+    return tuple(merged)
+
+
+def linear_instructions(project, root):
+    instructions = []
+    for start, end in code_regions(root):
+        raw = project.loader.memory.load(start, end - start)
+        region = list(project.arch.capstone.disasm(raw, start))
+        if not region or region[0].address != start or region[-1].address + region[-1].size != end:
+            raise InventoryError(f"incomplete decode in {root['symbol']} at {start:#x}..{end:#x}")
+        instructions.extend(region)
+    return instructions
+
+
 def inventory_project(
     project: angr.Project,
     artifact: Path,
     policy: InventoryPolicy,
+    *, code_ranges=None,
 ) -> dict[str, Any]:
     """Build the stable rooted inventory from an already-loaded image."""
 
@@ -255,17 +296,9 @@ def inventory_project(
         indirect_jumps[root] = []
         symbol_name = roots[root]["symbol"]
         symbol = next(value for value in symbols.values() if value.rebased_addr == roots[root]["address"])
-        code = project.loader.memory.load(symbol.rebased_addr, symbol.size)
-        instructions = list(
-            project.arch.capstone.disasm(code, symbol.rebased_addr)
-        )
-        if (
-            not instructions
-            or instructions[0].address != symbol.rebased_addr
-            or instructions[-1].address + instructions[-1].size
-            != symbol.rebased_addr + symbol.size
-        ):
-            raise InventoryError(f"incomplete decode for selected root {root}")
+        if code_ranges and root in code_ranges:
+            roots[root]["code_ranges"] = list(code_ranges[root])
+        instructions = linear_instructions(project, roots[root])
 
         for instruction in instructions:
             tail = (policy.open_transfers and instruction.mnemonic.startswith("jmp")
@@ -384,6 +417,8 @@ def inventory_project(
                 }
             )
 
+    if code_ranges and set(code_ranges) - roots.keys():
+        raise InventoryError("code ranges supplied for unknown root")
     result = {
         "arch": project.arch.name,
         "bits": project.arch.bits,

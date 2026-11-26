@@ -120,3 +120,11 @@ def test_manifest_pins_bytes(tmp_path):
     write_fixture(path, [("fixture", 0, b"\x91\xc3")])
     with pytest.raises(RuntimeError, match="differs"):
         api.load(LoadRequest(path, policy, provider_manifest=manifest))
+
+
+def test_gap_bytes_do_not_participate_in_load_discovery(tmp_path):
+    path = tmp_path/"gap"
+    # An incomplete opcode lies between the branch and its selected destination.
+    write_fixture(path, [("gap", 0, b"\xeb\x01\x0f\xc3")])
+    _, _, cfg = discover(path, "gap", ranges={"gap": [(PC, PC+2), (PC+3, PC+4)]})
+    assert [o.canonical_address for o in cfg.occurrences] == [PC, PC+3]

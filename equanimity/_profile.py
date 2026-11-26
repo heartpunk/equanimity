@@ -61,9 +61,7 @@ class Load(RuntimePhase[LoadRequest, PinnedBinary]):
         if q.provider_manifest is not None:
             return load_pinned_binary(q.artifact, q.provider_manifest, q.policy)
         project = load_object_set(q.artifact, q.objects)
-        manifest = inventory_project(project, q.artifact, q.policy)
-        for root, ranges in (q.code_ranges or {}).items():
-            manifest["roots"][root]["code_ranges"] = list(ranges)
+        manifest = inventory_project(project, q.artifact, q.policy, code_ranges=q.code_ranges)
         return PinnedBinary(q.artifact, manifest, project)
 
 
