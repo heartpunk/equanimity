@@ -69,3 +69,54 @@ def test_decode_scope(tmp_path, code, ranges, expected):
     if code == "f390":
         with pytest.raises(RuntimeError, match="PAUSE fallthrough leaves"):
             discover(path, "fixture", open_transfers=False)
+
+
+@pytest.mark.parametrize("change", ["none", "unbounded", "zero-base", "incompatible-store", "compatible-store", "ambiguous-store"])
+def test_relative_hint_witnesses(tmp_path, change):
+    import struct
+    table = PC + 0x100
+    first, second = PC + 0x40, PC + 0x50
+    code = b"\x48\x8d\x15" + struct.pack("<i", table - (PC + 7)) + b"\x48\x89\xf0"
+    if change != "unbounded":
+        code += b"\x83\xe0\x01"
+    if change.endswith("store"):
+        code += b"\xc7\x07" if change == "ambiguous-store" else b"\xc7\x02"
+        code += struct.pack("<i", first - table if change == "compatible-store" else 0)
+    if change == "zero-base":
+        code += b"\x31\xd2"
+    code += b"\x48\x63\x04\x82\x48\x01\xd0\xff\xe0"
+    body = bytearray(b"\x90" * 0x51)
+    body[:len(code)] = code
+    body[0x40] = body[0x50] = 0xc3
+    data = bytes(0x100-len(body)) + struct.pack("<ii", first-table, second-table)
+    path = tmp_path/"relative"
+    write_fixture(path, [("relative", 0, body)], extra=data)
+    _, _, cfg = discover(path, "relative")
+    root = cfg.graph["roots"]["relative"]
+    expected = ([] if change in ("unbounded", "zero-base") else
+                [second] if change == "incompatible-store" else [first, second])
+    assert root["blocks"][0]["successors"] == expected
+    assert root["extraction_coverage"]["unresolved_indirect_sites"] == [PC+len(code)-2]
+
+
+def test_folded_indirect_keeps_coverage(tmp_path):
+    path = tmp_path/"folded"
+    code = bytes.fromhex("b807104000ffe0c3")
+    write_fixture(path, [("folded", 0, code)])
+    api, image, cfg = discover(path, "folded")
+    root = cfg.graph["roots"]["folded"]
+    assert root["extraction_coverage"]["unresolved_indirect_sites"] == [PC + 5]
+    jump, = [o for o in cfg.occurrences if o.canonical_address == PC+5]
+    assert api.step(image, jump).outcomes[0].target_value is None
+
+
+def test_manifest_pins_bytes(tmp_path):
+    path, manifest = tmp_path/"image", tmp_path/"inventory.json"
+    write_fixture(path, [("fixture", 0, b"\x90\xc3")])
+    api, image, _ = discover(path, "fixture")
+    manifest.write_text(json.dumps(image.manifest))
+    policy = exact_symbol_inventory_policy(("fixture",), open_transfers=True, discover_direct_targets=False)
+    api.cfg(api.load(LoadRequest(path, policy, provider_manifest=manifest)))
+    write_fixture(path, [("fixture", 0, b"\x91\xc3")])
+    with pytest.raises(RuntimeError, match="differs"):
+        api.load(LoadRequest(path, policy, provider_manifest=manifest))

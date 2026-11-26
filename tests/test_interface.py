@@ -79,3 +79,21 @@ def test_relation(tmp_path, code, count, kind, length):
     with pytest.raises(ValueError):
         api.step(image, site.canonical_address)
     assert step.to_data()["expression_dag"]["encoding"] == "typed-expr-roots-dag-v1"
+
+
+def test_signed_division_and_remainder(tmp_path):
+    _, _, _, step, v, ctx = fixture(tmp_path/"idiv", "48f7f9c3")
+    inputs = z3.And(v["rax"] == -7, v["rdx"] == -1, v["rcx"] == 3)
+    normal, = [o for o in step.outcomes if o.fault_kind is None]
+    prove(z3.Implies(inputs, expr_to_z3(normal.guard, v, ctx)))
+    prove(z3.Implies(inputs, expr_to_z3(normal.updates["rax"], v, ctx) == -2))
+    prove(z3.Implies(inputs, expr_to_z3(normal.updates["rdx"], v, ctx) == -1))
+
+
+def test_signed_simd_comparison(tmp_path):
+    _, _, _, step, v, ctx = fixture(tmp_path/"compare", "660f66c1c3")
+    post = expr_to_z3(step.outcomes[0].updates["zmm0"], v, ctx)
+    for i in range(4):
+        lo, hi = 32*i, 32*i+31
+        left, right = (z3.Extract(hi, lo, v[name]) for name in ("zmm0", "zmm1"))
+        prove(z3.Extract(hi, lo, post) == z3.If(left > right, z3.BitVecVal(-1,32,ctx), z3.BitVecVal(0,32,ctx)))
