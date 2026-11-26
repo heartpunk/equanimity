@@ -69,5 +69,12 @@ class StepResult:
                 "target": add(item.target), "target_value": item.target_value,
                 "jumpkind": item.jumpkind, "fault_kind": item.fault_kind,
             })
+        # Append write roots after all established guard/update/target indices.
+        for record, item in zip(outcomes, self.outcomes, strict=True):
+            record["writes"] = [
+                {"address": add(w.address), "value": add(w.value), "size": w.size,
+                 "condition": None if w.condition is None else add(w.condition)}
+                for w in item.writes
+            ]
         return {"kind": "step", "address": self.address, "source_guard": 0,
                 "expression_dag": typed_expr_roots_dag(tuple(roots)), "outcomes": outcomes}

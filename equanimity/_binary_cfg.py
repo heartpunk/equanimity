@@ -302,7 +302,7 @@ def _recover_open_jump_tables(
         return {}
     entry = root["address"]
     regions = code_regions(root)
-    instructions = linear_instructions(pinned.project, root)
+    instructions = decode_regions(pinned.project, root)
     boundaries = {item.address for item in instructions}
     obj = pinned.project.loader.find_object_containing(entry)
     objects: dict[int, set[int]] = {}

@@ -46,6 +46,8 @@ def load_object_set(artifact: Path, specification: Path | None = None) -> angr.P
         path = Path(record['path']).resolve()
         if hashlib.sha256(path.read_bytes()).hexdigest() != record['sha256']:
             raise ValueError(f"object hash mismatch: {path}")
+        if str(path) in options or path == artifact.resolve():
+            raise ValueError(f"duplicate object in specification: {path}")
         paths.append(str(path))
         options[str(path)] = {'base_addr': record['base_addr']}
     project = angr.Project(str(artifact), auto_load_libs=False,
@@ -55,6 +57,12 @@ def load_object_set(artifact: Path, specification: Path | None = None) -> angr.P
     expected = {str(artifact.resolve()), *paths}
     if actual != expected:
         raise ValueError(f"loaded object set differs: expected={expected}, actual={actual}")
+    for obj in project.loader.all_objects:
+        if not getattr(obj, "binary", None):
+            continue
+        path = str(Path(obj.binary).resolve())
+        if path in options and obj.mapped_base != options[path]["base_addr"]:
+            raise ValueError(f"loaded object base differs for {path}")
     hook_candidates = {project.entry}
     for obj in project.loader.all_objects:
         hook_candidates.update(symbol.rebased_addr for symbol in obj.symbols)

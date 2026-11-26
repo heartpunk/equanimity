@@ -58,3 +58,16 @@ def test_little_endian_access(tmp_path, size, load, save):
             prove(expr_to_z3(outcome.updates["rax"], v, ctx) == value)
         else:
             prove(expr_to_z3(outcome.updates["mem"], v, ctx) == store(v["mem"], at, v["rax"], size))
+
+
+def test_write_evidence_survives_json(tmp_path):
+    import json
+    _, _, _, step, _, _ = fixture(tmp_path/"cmp", "f0410fb109c3")
+    wire = json.loads(json.dumps(step.to_data()))
+    write, = wire["outcomes"][0]["writes"]
+    assert write["size"] == 4
+    dag = wire["expression_dag"]
+    for field in ("address", "value", "condition"):
+        assert type(write[field]) is int
+        node = dag["nodes"][dag["roots"][write[field]]]
+        assert node["sort"]["kind"] == ("bool" if field == "condition" else "bv")
