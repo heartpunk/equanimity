@@ -6,3 +6,20 @@ py_test(
     main = "tests/smoke.py",
     deps = ["@equanimity_runtime//:extras"],
 )
+
+load("@rules_python//python:defs.bzl", "py_library")
+
+py_library(
+    name = "equanimity",
+    srcs = glob(["equanimity/**/*.py"], allow_empty = True),
+    deps = ["@equanimity_runtime//:extras"],
+    visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "conformance",
+    srcs = glob(["tests/*.py"], exclude = ["tests/smoke.py"]),
+    main = "tests/check.py",
+    imports = ["tests"],
+    deps = [":equanimity"],
+)
