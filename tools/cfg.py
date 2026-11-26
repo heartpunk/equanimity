@@ -15,6 +15,7 @@ def main() -> None:
     parser.add_argument("--cfg-backend", required=True, choices=("bullshit", "cfgfast"))
     parser.add_argument("--comparison-symbol", action="append", help="symbol for the comparison inventory")
     parser.add_argument("--debug-symbols", type=Path)
+    parser.add_argument("--debug-store", type=Path, help="local directory containing .build-id")
     parser.add_argument("--debuginfod", type=Debuginfod, choices=list(Debuginfod), default=Debuginfod.OFF,
                         help="bare flag uses the first DEBUGINFOD_URLS endpoint; =PRESET selects the binary origin")
     args = parser.parse_args(["--debuginfod=environment" if arg == "--debuginfod" else arg
@@ -24,10 +25,12 @@ def main() -> None:
         if args.comparison_symbol:
             parser.error("--comparison-symbol requires --cfg-backend=bullshit")
         fast = Equanimity.for_backend("cfgfast")
-        flow = fast.cfg(fast.load(MapRequest(args.artifact, debug_symbols=args.debug_symbols, debuginfod=args.debuginfod)))
+        request = MapRequest(args.artifact, debug_symbols=args.debug_symbols,
+                             debug_store=args.debug_store or Path("/usr/lib/debug"), debuginfod=args.debuginfod)
+        flow = fast.cfg(fast.load(request))
         summary = {"backend": "cfgfast", "root": flow.root, "nodes": len(flow.graph.graph)}
     else:
-        if not args.comparison_symbol or args.debug_symbols or args.debuginfod != Debuginfod.OFF:
+        if not args.comparison_symbol or args.debug_symbols or args.debug_store or args.debuginfod != Debuginfod.OFF:
             parser.error("the comparison backend requires --comparison-symbol and accepts no debug companion")
         comparison = Equanimity.for_backend("bullshit")
         policy = exact_symbol_inventory_policy(tuple(args.comparison_symbol), open_transfers=True)

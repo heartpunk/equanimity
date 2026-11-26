@@ -89,7 +89,7 @@ def test_lookup_failure_preserves_cfg(case: str, diagnostic: str, tmp_path: Path
         if case == "timeout":
             raise subprocess.TimeoutExpired(command, timeout)
         return subprocess.CompletedProcess(command, 2 if case == "miss" else 1, b"", b"offline")
-    monkeypatch.setattr(_debuginfod.subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "run", run)
     api = Equanimity.for_backend("cfgfast")
     image = api.load(MapRequest(fixture("fixture.runtime"), debug_store=tmp_path, debuginfod=Debuginfod.UBUNTU))
     assert diagnostic in caplog.text
@@ -97,10 +97,10 @@ def test_lookup_failure_preserves_cfg(case: str, diagnostic: str, tmp_path: Path
     assert api.cfg(image).root is not None
 
 
-def test_bare_flag_before_artifact_uses_no_guessed_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bare_flag_before_artifact_uses_no_guessed_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cli = Path(os.environ["TEST_SRCDIR"]) / os.environ["TEST_WORKSPACE"] / "cfg"
     monkeypatch.delenv("DEBUGINFOD_URLS", raising=False)
-    result = subprocess.run([cli, "--cfg-backend=cfgfast", "--debuginfod", fixture("fixture.runtime")],
+    result = subprocess.run([cli, "--cfg-backend=cfgfast", "--debug-store", tmp_path, "--debuginfod", fixture("fixture.runtime")],
                             capture_output=True, text=True, check=True)
     assert '"backend": "cfgfast"' in result.stdout
     assert "unset or empty" in result.stderr
