@@ -144,5 +144,7 @@ def test_indirect_transfer_at_explicit_address(tmp_path: Path) -> None:
     api = Equanimity()
     image = api.load(LoadRequest(path))
     assert api.step(image, 0x401005).outcomes[0].target_value is None
+    with pytest.raises(ValueError, match="one executable image segment"):
+        api.step(image, 0)
     with pytest.raises(ValueError, match="unknown image handle"):
         Equanimity().step(image, 0x401005)

@@ -80,6 +80,8 @@ class Equanimity:
             if request.sha256 is not None and request.sha256 != expected:
                 raise ValueError("artifact hash mismatch")
             project = self._engine.call(Load, request)
+            if sha256(request.artifact.read_bytes()).hexdigest() != expected:
+                raise ValueError("artifact changed while loading")
             if project.arch.name != "AMD64" or project.arch.bits != 64:
                 raise ValueError("expected an AMD64 image")
             declarations = tuple(Declaration(d.name, TermSort.array(cast(int, d.index_width), d.width)

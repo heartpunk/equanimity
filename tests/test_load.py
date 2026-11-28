@@ -194,6 +194,28 @@ class LoadedImageSemantics(unittest.TestCase):
                 rejected_masks += 1
             self.assertEqual(rejected_masks, 2, "all mask corruption controls ran")
 
+    def test_changed_artifact_is_rejected(self) -> None:
+        from unittest.mock import patch
+        from equanimity._profile import Load
+        from equanimity.stages import Engine
+        import angr
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "image.so"
+            elf_fixture(path)
+            original = Load.perform
+
+            def replace_after_load(stage: Load, engine: Engine, request: LoadRequest) -> angr.Project:
+                project = original(stage, engine, request)
+                data = bytearray(path.read_bytes())
+                data[0x200] = 0x90
+                path.write_bytes(data)
+                return project
+
+            with patch.object(Load, "perform", replace_after_load):
+                with self.assertRaisesRegex(ValueError, "artifact changed while loading"):
+                    Equanimity().load(LoadRequest(path))
+
     def test_exact_objects_and_hash_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
