@@ -33,11 +33,18 @@ class RelocationRecord(TypedDict):
     target: int | None
 
 
+class FunctionSymbol(TypedDict):
+    offset: int
+    size: int
+    names: list[str]
+
+
 class ObjectRecord(TypedDict):
     path: str
     sha256: str
     mapped_base: int
     linked_base: int
+    function_symbols: list[FunctionSymbol]
     segments: list[Segment]
     relocations: list[RelocationRecord]
     undefined_bytes: list[UndefinedBytes]
