@@ -31,6 +31,7 @@ class LoadRequest:
     artifact: Path
     objects: Path | None = None
     sha256: str | None = None
+    require_pic: bool = False
     static_scan: StaticScanScope | None = None
 
 

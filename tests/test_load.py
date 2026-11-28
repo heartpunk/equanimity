@@ -194,6 +194,20 @@ class LoadedImageSemantics(unittest.TestCase):
                 rejected_masks += 1
             self.assertEqual(rejected_masks, 2, "all mask corruption controls ran")
 
+    def test_explicit_artifact_hash_and_position_independence(self) -> None:
+        from elf import write_fixture
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "image.so"
+            elf_fixture(path)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            Equanimity().load(LoadRequest(path, sha256=digest, require_pic=True))
+            with self.assertRaisesRegex(ValueError, "artifact hash mismatch"):
+                Equanimity().load(LoadRequest(path, sha256="0" * 64))
+            write_fixture(path, [("entry", 0, b"\xc3")])
+            with self.assertRaisesRegex(ValueError, "artifact must be a PIE"):
+                Equanimity().load(LoadRequest(path, require_pic=True))
+
     def test_changed_artifact_is_rejected(self) -> None:
         from unittest.mock import patch
         from equanimity._profile import Load
