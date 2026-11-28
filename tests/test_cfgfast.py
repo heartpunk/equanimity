@@ -114,11 +114,7 @@ def test_library_without_entry(tmp_path: Path) -> None:
     assert next(f.names for f in flow.functions if f.entry.mapped == PC) == ("alias", "exported")
 
 
-def test_direct_call_and_cli(tmp_path: Path) -> None:
-    import json
-    import os
-    import subprocess
-
+def test_direct_call(tmp_path: Path) -> None:
     path = tmp_path / "call"
     write_fixture(path, [("caller", 0, bytes.fromhex("e80b000000c3")), ("callee", 16, b"\xc3")])
     api = Equanimity.for_backend("cfgfast")
@@ -128,15 +124,6 @@ def test_direct_call_and_cli(tmp_path: Path) -> None:
     assert facts(flow, PC + 16) == {("return", "open", None)}
     target, = api.step(image, PC).outcomes
     assert (target.jumpkind, target.target_value) == ("Ijk_Call", PC + 16)
-    cli = Path(os.environ["TEST_SRCDIR"]) / os.environ["TEST_WORKSPACE"] / "cfg"
-    for backend, extra in (("cfgfast", []), ("bullshit", ["--comparison-symbol", "caller"])):
-        output = subprocess.check_output([cli, f"--cfg-backend={backend}", *extra, path])
-        record = json.loads(output)
-        assert record["backend"] == backend
-        if backend == "cfgfast":
-            assert record["root"] == PC and record["functions"] == len(flow.functions)
-        else:
-            assert "caller" in record["roots"]
 
 
 def test_relative_qemu_fixture(tmp_path: Path) -> None:

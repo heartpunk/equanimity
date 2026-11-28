@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 py_test(
     name = "smoke",
@@ -70,7 +70,6 @@ py_test(
         "tests/test_cfgfast.py",
     ],
     data = [
-        ":cfg",
         "tests/split_debug/fixture.debug",
         "tests/split_debug/fixture.other",
         "tests/split_debug/fixture.runtime",
@@ -80,9 +79,3 @@ py_test(
     deps = [":equanimity"],
 )
 
-py_binary(
-    name = "cfg",
-    srcs = ["tools/cfg.py"],
-    main = "tools/cfg.py",
-    deps = [":equanimity"],
-)

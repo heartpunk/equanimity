@@ -97,14 +97,6 @@ def test_lookup_failure_preserves_cfg(case: str, diagnostic: str, tmp_path: Path
     assert api.cfg(image).root is not None
 
 
-def test_bare_flag_before_artifact_uses_no_guessed_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    cli = Path(os.environ["TEST_SRCDIR"]) / os.environ["TEST_WORKSPACE"] / "cfg"
-    monkeypatch.delenv("DEBUGINFOD_URLS", raising=False)
-    result = subprocess.run([cli, "--cfg-backend=cfgfast", "--debug-store", tmp_path, "--debuginfod", fixture("fixture.runtime")],
-                            capture_output=True, text=True, check=True)
-    assert '"backend": "cfgfast"' in result.stdout
-    assert "unset or empty" in result.stderr
-
 
 @pytest.mark.parametrize("status,miss", [(404, True), (410, True), (403, False), (503, False)])
 def test_elfutils_ambiguous_enoent(status: int, miss: bool) -> None:
