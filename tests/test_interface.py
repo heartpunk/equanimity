@@ -1,18 +1,15 @@
-"""Check hand-derived AMD64 relations through the public occurrence boundary."""
+"""Check hand-derived AMD64 relations through the public step boundary."""
 from __future__ import annotations
-from typing import cast
 from pathlib import Path
 from ayxg.expr import TypedExpr
-from equanimity import Catalog, Image, Occurrence, StepResult
-from dataclasses import replace
-from hashlib import sha256
+from equanimity import Image, StepResult
 
 from pathlib import Path
 import pytest
 import z3
 from ayxg.z3 import declaration_variables, expr_to_z3
 
-from equanimity import Equanimity, LoadRequest, exact_symbol_inventory_policy
+from equanimity import Equanimity, LoadRequest
 from elf import write_fixture
 
 
@@ -35,20 +32,15 @@ def boolean(expr: z3.ExprRef) -> z3.BoolRef:
     return expr
 
 
-def fixture(path: Path, code: str) -> tuple[Equanimity, Image, Catalog, StepResult, Symbols, z3.Context]:
+def fixture(path: Path, code: str) -> tuple[Equanimity, Image, int, StepResult, Symbols, z3.Context]:
     write_fixture(path, [("_fixture", 0, bytes.fromhex(code))])
     api = Equanimity()
-    request = LoadRequest(path, exact_symbol_inventory_policy(("_fixture",), open_transfers=True))
-    image = api.load(request)
-    cfg = api.cfg(image)
-    site = cfg.occurrences[0]
-    assert site.image_sha256 == sha256(path.read_bytes()).hexdigest()
-    assert site.function_owners == ("_fixture",)
-    assert site.instruction_bytes == code[:2 * len(bytes.fromhex(site.instruction_bytes))]
+    image = api.load(LoadRequest(path))
+    site = 0x401000
     result = api.step(image, site)
     ctx = z3.Context()
     variables = Symbols(declaration_variables(image.declarations, ctx))
-    return api, image, cfg, result, variables, ctx
+    return api, image, site, result, variables, ctx
 
 
 def prove(expr: z3.BoolRef) -> None:
@@ -65,17 +57,16 @@ def prove(expr: z3.BoolRef) -> None:
     ("f4", 1, "general_protection", 0), ("cc", 1, "signal_trap", 1),
 ])
 def test_relation(tmp_path: Path, code: str, count: int, kind: str | None, length: int) -> None:
-    api, image, cfg, step, v, ctx = fixture(tmp_path/"input", code)
-    site = cfg.occurrences[0]
+    api, image, site, step, v, ctx = fixture(tmp_path/"input", code)
     def decode(expr: TypedExpr) -> z3.ExprRef:
         return expr_to_z3(expr, v, ctx)
-    prove(decode(step.source_guard) == (v.bv("rip") == site.canonical_address))
+    prove(decode(step.source_guard) == (v.bv("rip") == site))
     assert len(step.outcomes) == count
     assert len({outcome.outcome_id for outcome in step.outcomes}) == count
     assert len(v) == 91
     for outcome in step.outcomes:
         assert outcome.fault_kind == kind
-        assert outcome.target_value == site.canonical_address + length
+        assert outcome.target_value == site + length
         assert set(outcome.updates) == set(v)
         post = {name: decode(value) for name, value in outcome.updates.items()}
         guard = z3.And(boolean(decode(step.source_guard)), boolean(decode(outcome.guard)))
@@ -99,10 +90,6 @@ def test_relation(tmp_path: Path, code: str, count: int, kind: str | None, lengt
             for name in set(v) - {"rip"}:
                 prove(z3.Implies(guard, post[name] == v[name]))
     prove(z3.Or(*(boolean(decode(o.guard)) for o in step.outcomes)))
-    with pytest.raises(ValueError):
-        api.step(image, replace(site, instruction_bytes="00"))
-    with pytest.raises(ValueError):
-        api.step(image, cast(Occurrence, site.canonical_address))
     assert step.to_data()["expression_dag"]["encoding"] == "typed-expr-roots-dag-v1"
 
 
@@ -149,3 +136,13 @@ def test_signed_simd_comparison(tmp_path: Path) -> None:
         lo, hi = 32*i, 32*i+31
         left, right = (z3.Extract(hi, lo, v.bv(name)) for name in ("zmm0", "zmm1"))
         prove(z3.Extract(hi, lo, post) == z3.If(left > right, z3.BitVecVal(-1,32,ctx), z3.BitVecVal(0,32,ctx)))
+
+
+def test_indirect_transfer_at_explicit_address(tmp_path: Path) -> None:
+    path = tmp_path / "indirect"
+    write_fixture(path, [("entry", 0, bytes.fromhex("b807104000ffe0c3"))])
+    api = Equanimity()
+    image = api.load(LoadRequest(path))
+    assert api.step(image, 0x401005).outcomes[0].target_value is None
+    with pytest.raises(ValueError, match="unknown image handle"):
+        Equanimity().step(image, 0x401005)

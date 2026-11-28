@@ -12,7 +12,7 @@ from ayxg.z3 import declaration_variables, expr_to_z3
 
 from elf import write_fixture
 from equanimity import (AddressRange, Equanimity, Image, LoadRequest, StaticScanScope,
-                        StepResult, UnsupportedInstructionError, exact_symbol_inventory_policy)
+                        StepResult, UnsupportedInstructionError)
 from equanimity import _static_scan
 from test_interface import Symbols, boolean, prove
 
@@ -156,7 +156,7 @@ def _serialized_rcr_poststate(image: Image, step: StepResult) -> RcrPoststate:
     return v, post, ctx
 
 
-@pytest.mark.parametrize("mode", ["address", "scan", "occurrence"])
+@pytest.mark.parametrize("mode", ["address", "scan"])
 @pytest.mark.parametrize(("encoding", "destination"), [("48d1db", "rbx"), ("49d1d8", "r8")])
 def test_step_rcr_one_transports_lifted_state(
     tmp_path: Path, mode: str, encoding: str, destination: str,
@@ -165,15 +165,9 @@ def test_step_rcr_one_transports_lifted_state(
     write_fixture(path, [("entry", 0, bytes.fromhex(encoding + "c3"))])
     api = Equanimity()
     successor = BASE + 3
-    if mode == "occurrence":
-        image = api.load(LoadRequest(path, exact_symbol_inventory_policy(("entry",))))
-        site = api.cfg(image).occurrences[0]
-        assert site.instruction_bytes == encoding
-        step = api.step(image, site)
-    else:
-        scope = StaticScanScope((AddressRange(BASE, successor),)) if mode == "scan" else None
-        image = api.load(LoadRequest(path, static_scan=scope))
-        step = api.step(image, BASE)
+    scope = StaticScanScope((AddressRange(BASE, successor),)) if mode == "scan" else None
+    image = api.load(LoadRequest(path, static_scan=scope))
+    step = api.step(image, BASE)
 
     v, post, ctx = _serialized_rcr_poststate(image, step)
     operand, cf = v.bv(destination), v.bv("rflags_CF")

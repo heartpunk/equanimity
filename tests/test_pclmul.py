@@ -7,7 +7,7 @@ from ayxg.z3 import declaration_variables, expr_to_z3
 
 from elf import write_fixture
 from equanimity import AddressRange, Equanimity, LoadRequest, StaticScanScope, UnsupportedInstructionError
-from test_interface import Symbols, fixture, prove
+from test_interface import Symbols, prove
 
 
 BASE = 0x401000
@@ -73,12 +73,15 @@ def test_legacy_register_pclmul(
     assert all(post[name].eq(variables[name]) for name in post.keys() - {dst, "rip"})
 
 
-def test_legacy_register_pclmul_at_public_occurrence_and_address(tmp_path: Path) -> None:
+def test_legacy_register_pclmul_at_public_scan_and_address(tmp_path: Path) -> None:
     path = tmp_path / "pclmul"
-    api, _, _, occurrence_step, _, _ = fixture(path, "660f3a44c100c3")
+    write_fixture(path, [("entry", 0, bytes.fromhex("660f3a44c100c3"))])
+    api = Equanimity()
+    scan = StaticScanScope((AddressRange(BASE, BASE + 7),))
+    scan_step = api.step(api.load(LoadRequest(path, static_scan=scan)), BASE)
     image = api.load(LoadRequest(path))
     step = api.step(image, BASE)
-    assert step == occurrence_step
+    assert step == scan_step
     wire = step.to_data()
     dag = wire["expression_dag"]
     assert dag["encoding"] == "typed-expr-roots-dag-v1"

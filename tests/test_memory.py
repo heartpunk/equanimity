@@ -96,20 +96,11 @@ def test_step_wire_has_only_transformer_roots(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("code", ["ffd0", "e800200000", "ffd0c3", "e800200000c3"])
 def test_open_call_stack_return_and_target(tmp_path: Path, code: str) -> None:
-    api, image, cfg, step, v, ctx = fixture(tmp_path/"call", code)
+    api, image, site, step, v, ctx = fixture(tmp_path/"call", code)
     outcome, = step.outcomes
     size = 2 if code.startswith("ff") else 5
-    site = cfg.occurrences[0]
-    following = site.canonical_address + size
+    following = site + size
     target = v.bv("rax") if size == 2 else following + 0x2000
-    if code == "e800200000":
-        root = cfg.graph["roots"]["_fixture"]
-        call, = root["calls"]
-        assert (call["address"], call["kind"], call["target"]) == (site.canonical_address, "open", target)
-        block, = root["blocks"]
-        assert block["address"] + block["size"] == following == root["address"] + root["size"]
-        assert block["successors"] == []
-
     def decode(expr: TypedExpr) -> z3.ExprRef:
         return expr_to_z3(expr, v, ctx)
     prove(decode(outcome.target) == target)
@@ -117,6 +108,6 @@ def test_open_call_stack_return_and_target(tmp_path: Path, code: str) -> None:
     prove(decode(outcome.updates["mem"]) ==
           store(v.memory, v.bv("rsp")-8, z3.BitVecVal(following, 64, ctx), 8))
     if code.endswith("c3"):
-        ret, = api.step(image, cfg.occurrences[-1]).outcomes
+        ret, = api.step(image, following).outcomes
         prove(decode(ret.target) == word(v.memory, v.bv("rsp"), 8))
         prove(decode(ret.updates["rsp"]) == v.bv("rsp")+8)

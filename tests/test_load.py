@@ -9,11 +9,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from equanimity import Equanimity, LoadRequest, exact_symbol_inventory_policy
+from equanimity import Equanimity, LoadRequest
 
 
 def load(path: Path, specification: Path | None=None) -> LoadedImage:
-    snapshot = Equanimity().load(LoadRequest(path, exact_symbol_inventory_policy(("fixture",)), specification)).loaded_image
+    snapshot = Equanimity().load(LoadRequest(path, specification)).loaded_image
     assert snapshot is not None
     return snapshot
 
