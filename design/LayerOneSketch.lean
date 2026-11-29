@@ -19,19 +19,36 @@ structure API (LoadRequest Image Site LoadFault Edge : Type) (L G : Ctx) where
   load : LoadRequest → List (Branch (LoadExit Image LoadFault) L G)
   step : Image → Site → List (Branch Edge G G)
 
-inductive RegionKind where
-  | load | parse | decode | translate | execute | step
-
--- A region instance has its own typed input/output, not a mandatory phase order.
--- The existing Role carries entry/exit, provenance and the realization proof.
-structure Regions {Q Raw Guard : Type} (run : GuardedRun Q Raw Guard) where
-  ports : Family
-  kind : ports.Key → RegionKind
-  admits : (k : ports.Key) → ports.Input k → Prop
-  spec : (k : ports.Key) → Q → ports.Input k → Guard → ports.Output k → Prop
-  role : (k : ports.Key) → Role run (admits k) (spec k)
-
 variable [FPInterpretation]
+
+-- Each occurrence chooses an existing dependent port. The port determines
+-- its input/output types and its own validity obligation.
+structure PortRegions {Q Raw Guard V : Type} {abi : Abi}
+    (run : GuardedRun Q Raw Guard) (holds : V → Guard → Prop) where
+  Key : Type
+  port : Key → Mupu.Port abi
+  language : LanguageContracts Ports.Mode
+  termMeans : (n : Nat) → EquanimityDomains.Query n → EquanimityDomains.Discharge → Prop
+  checkMeans : (g : Grammar) → (src : Source) → (n : Nat) →
+    Ports.CheckInput g src n → EquanimityDomains.Discharge → Prop
+  admits : (k : Key) → (V → (port k).Input) → Prop
+  spec : (k : Key) → Q → (V → (port k).Input) → Guard →
+    (V → (port k).Output termMeans checkMeans) → Prop
+  occurrence : (k : Key) → Role run (admits k) (fun q x guard y =>
+    spec k q x guard y ∧ ∀ v, holds v guard → (port k).valid language (x v) (y v))
+
+  -- A translation is stronger than producing a correctly formatted artifact.
+  -- The transfer proves preservation of meaning at the very same boundary.
+  Translation : Type
+  translationPort : Translation → Key
+  Meaning : Translation → Type
+  inputMeaning : (i : Translation) → (V → (port (translationPort i)).Input) → Meaning i
+  outputMeaning : (i : Translation) →
+    (V → (port (translationPort i)).Output termMeans checkMeans) → Meaning i
+  allows : (i : Translation) → Q → (V → (port (translationPort i)).Input) → Guard → Prop
+  transfer : (i : Translation) → RepresentationTransfer run (admits (translationPort i))
+    (inputMeaning i) (outputMeaning i) (allows i)
+  sameBoundary : ∀ i, (transfer i).evidence.boundary = (occurrence (translationPort i)).boundary
 
 -- Concrete meaning of an annotated cut in one whole, unprojected AYXG system.
 -- Unit here means the guard has already been evaluated on the concrete inputs.
@@ -43,14 +60,16 @@ def firstExit {Q Control HostEdge : Type} {H : Ctx}
     ∃ path, FirstExit (fun s t => ∃ edge, host.toLTS.Tr s edge t)
       exits q start path finish
 
--- The same region book fits the existing guarded symbolic MUPU path.
-abbrev ResidualRegions {Q E : Type} {I H : Ctx}
+-- The same ports and their per-valuation obligations work over the exact
+-- existing guarded MUPU path. No residual is required for Layer 1.
+abbrev ResidualPorts {Q E : Type} {I H : Ctx} {abi : Abi}
     (r : Futamura.Sketch.Residual H I E) (exit : Q → Expr H .bool) :=
-  Regions (Mupu.guardedRun r exit)
+  PortRegions (abi := abi) (Mupu.guardedRun r exit)
+    (fun (v : Env I) guard => Eval.evalBool v guard = true)
 
--- Keep the existing dependent fetch/decode/execute oracle: a successful
--- decode's opcode is the very opcode that the execute relation receives.
-abbrev DecodeStepSpec := Mupu.FetchDecodeStep.Shape
+-- When a proof needs explicit fetch/decode/execute, keep the prior typed
+-- cycle. It threads the decoded opcode into execution, including faults.
+abbrev DecodeStepRole := @Mupu.FetchDecodeStep.CycleRole
 
 structure GuestSpec (Request Image Site LoadFault Edge : Type) (L G : Ctx) where
   load : Request → Env L → LoadExit Image LoadFault → Env G → Prop
@@ -78,9 +97,10 @@ structure Annotated {Control HostEdge : Type} {H : Ctx}
         (spec.step image).toLTS.Tr ⟨(), ρ⟩ out.1 ⟨(), out.2⟩)
   Cut : Type
   boundary : Cut → Config Control H → Prop
-  internals : Regions (firstExit host boundary)
+  abi : Abi
+  ports : PortRegions (abi := abi) (firstExit host boundary) (fun (_ _ : Unit) => True)
 
-structure Certified (spec : GuestSpec Request Image Site LoadFault Edge L G) where
+structure ExactGuestInterface (spec : GuestSpec Request Image Site LoadFault Edge L G) where
   api : API Request Image Site LoadFault Edge L G
   -- Internal index; may select many feasible sites for a symbolic PC.
   candidates : Image → QFAbvAdapter G G → List Site
@@ -95,14 +115,14 @@ structure Certified (spec : GuestSpec Request Image Site LoadFault Edge L G) whe
     (spec.step image).toLTS.Tr ⟨(), input.update.eval ρ⟩ edge ⟨(), target⟩ →
     ∃ site ∈ candidates image input, spec.atSite image site (input.update.eval ρ)
 
-def Certified.toWruh {spec : GuestSpec Request Image Site LoadFault Edge L G}
-    (impl : Certified spec) : Adapter Image Edge G where
+def ExactGuestInterface.toWruh {spec : GuestSpec Request Image Site LoadFault Edge L G}
+    (impl : ExactGuestInterface spec) : Adapter Image Edge G where
   reference := spec.step
   symex image input := (impl.candidates image input).flatMap fun site =>
     (impl.api.step image site).map fun b => { edge := b.edge, step := input.compose b.step }
 
-theorem Certified.symexLaws {spec : GuestSpec Request Image Site LoadFault Edge L G}
-    (impl : Certified spec) : SymexLaws impl.toWruh := by
+theorem ExactGuestInterface.symexLaws {spec : GuestSpec Request Image Site LoadFault Edge L G}
+    (impl : ExactGuestInterface spec) : SymexLaws impl.toWruh := by
   constructor
   intro image input source edge target
   change (∃ b ∈ (impl.toWruh.symex image input), b.edge = edge ∧
@@ -132,5 +152,13 @@ theorem Certified.symexLaws {spec : GuestSpec Request Image Site LoadFault Edge 
         exact ⟨site, hmem, List.mem_map.mpr ⟨s, hs, rfl⟩⟩
       · exact (QFAbvAdapter.compose_denotes_iff _ _ _ _).2
           ⟨input.update.eval source.env, ⟨hg, rfl⟩, hd⟩
+
+-- Both halves refer to one guest specification: the host annotations give it
+-- meaning, and the executable interface must return exactly that meaning.
+structure Backend {Control HostEdge : Type} {H : Ctx}
+    (host : SymbolicTransitionSystem Control H HostEdge)
+    (spec : GuestSpec Request Image Site LoadFault Edge L G) where
+  regions : Annotated host spec
+  interface : ExactGuestInterface spec
 
 end Equanimity.LayerOne
