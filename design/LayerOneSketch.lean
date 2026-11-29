@@ -1,3 +1,4 @@
+import StageExecution
 import FetchDecodeStep
 import Wruh.FreshExtraction
 
@@ -21,32 +22,35 @@ structure API (LoadRequest Image Site LoadFault Edge : Type) (L G : Ctx) where
 
 variable [FPInterpretation]
 
--- Each occurrence chooses an existing dependent port. The port determines
--- its input/output types and its own validity obligation.
-structure PortRegions {Q Raw Guard V : Type} {abi : Abi}
-    (run : GuardedRun Q Raw Guard) (holds : V → Guard → Prop) where
-  Key : Type
-  port : Key → Mupu.Port abi
+-- This is the closed kind set of the sketch. Coverage of any particular
+-- model is a separate obligation. No catch-all kind.
+abbrev RegionKind (abi : Abi) := Mupu.Port abi
+
+-- Each region has a kind from the existing dependent port definitions.
+-- That kind determines its input/output types and its validity obligation.
+structure PortRegions {Key Q Raw Guard V : Type} {abi : Abi}
+    (run : Key → GuardedRun Q Raw Guard) (holds : V → Guard → Prop) where
+  kind : Key → RegionKind abi
   language : LanguageContracts Ports.Mode
   termMeans : (n : Nat) → EquanimityDomains.Query n → EquanimityDomains.Discharge → Prop
   checkMeans : (g : Grammar) → (src : Source) → (n : Nat) →
     Ports.CheckInput g src n → EquanimityDomains.Discharge → Prop
-  admits : (k : Key) → (V → (port k).Input) → Prop
-  spec : (k : Key) → Q → (V → (port k).Input) → Guard →
-    (V → (port k).Output termMeans checkMeans) → Prop
-  occurrence : (k : Key) → Role run (admits k) (fun q x guard y =>
-    spec k q x guard y ∧ ∀ v, holds v guard → (port k).valid language (x v) (y v))
+  admits : (k : Key) → (V → (kind k).Input) → Prop
+  spec : (k : Key) → Q → (V → (kind k).Input) → Guard →
+    (V → (kind k).Output termMeans checkMeans) → Prop
+  occurrence : (k : Key) → Role (run k) (admits k) (fun q x guard y =>
+    spec k q x guard y ∧ ∀ v, holds v guard → (kind k).valid language (x v) (y v))
 
   -- A translation is stronger than producing a correctly formatted artifact.
   -- The transfer proves preservation of meaning at the very same boundary.
   Translation : Type
   translationPort : Translation → Key
   Meaning : Translation → Type
-  inputMeaning : (i : Translation) → (V → (port (translationPort i)).Input) → Meaning i
+  inputMeaning : (i : Translation) → (V → (kind (translationPort i)).Input) → Meaning i
   outputMeaning : (i : Translation) →
-    (V → (port (translationPort i)).Output termMeans checkMeans) → Meaning i
-  allows : (i : Translation) → Q → (V → (port (translationPort i)).Input) → Guard → Prop
-  transfer : (i : Translation) → RepresentationTransfer run (admits (translationPort i))
+    (V → (kind (translationPort i)).Output termMeans checkMeans) → Meaning i
+  allows : (i : Translation) → Q → (V → (kind (translationPort i)).Input) → Guard → Prop
+  transfer : (i : Translation) → RepresentationTransfer (run (translationPort i)) (admits (translationPort i))
     (inputMeaning i) (outputMeaning i) (allows i)
   sameBoundary : ∀ i, (transfer i).evidence.boundary = (occurrence (translationPort i)).boundary
 
@@ -60,11 +64,31 @@ def firstExit {Q Control HostEdge : Type} {H : Ctx}
     ∃ path, FirstExit (fun s t => ∃ edge, host.toLTS.Tr s edge t)
       exits q start path finish
 
+-- Partition labels on actual transition occurrences, not on addresses.
+-- One instruction address may be exercised in different roles and states.
+structure HostOccurrence {Control HostEdge : Type} {H : Ctx}
+    (host : SymbolicTransitionSystem Control H HostEdge) where
+  source : Config Control H
+  edge : HostEdge
+  target : Config Control H
+  valid : host.toLTS.Tr source edge target
+
+def portFirstExit {Q Control HostEdge : Type} {H : Ctx}
+    {host : SymbolicTransitionSystem Control H HostEdge}
+    (owns : HostOccurrence host → Prop)
+    (exits : Q → Config Control H → Prop) :
+    GuardedRun Q (Config Control H) Unit where
+  completed q start _ finish :=
+    ∃ path, FirstExit (fun source target =>
+      ∃ (edge : HostEdge) (valid : host.toLTS.Tr source edge target),
+        owns ⟨source, edge, target, valid⟩)
+      exits q start path finish
+
 -- The same ports and their per-valuation obligations work over the exact
 -- existing guarded MUPU path. No residual is required for Layer 1.
-abbrev ResidualPorts {Q E : Type} {I H : Ctx} {abi : Abi}
+abbrev ResidualPorts {Key Q E : Type} {I H : Ctx} {abi : Abi}
     (r : Futamura.Sketch.Residual H I E) (exit : Q → Expr H .bool) :=
-  PortRegions (abi := abi) (Mupu.guardedRun r exit)
+  PortRegions (abi := abi) (fun (_ : Key) => Mupu.guardedRun r exit)
     (fun (v : Env I) guard => Eval.evalBool v guard = true)
 
 -- When a proof needs explicit fetch/decode/execute, keep the prior typed
@@ -98,7 +122,11 @@ structure Annotated {Control HostEdge : Type} {H : Ctx}
   Cut : Type
   boundary : Cut → Config Control H → Prop
   abi : Abi
-  ports : PortRegions (abi := abi) (firstExit host boundary) (fun (_ _ : Unit) => True)
+  Key : Type
+  owns : Key → HostOccurrence host → Prop
+  partition : ∀ o, ∃ k, owns k o ∧ ∀ j, owns j o → j = k
+  ports : PortRegions (abi := abi)
+    (fun k => portFirstExit (owns k) boundary) (fun (_ _ : Unit) => True)
 
 structure ExactGuestInterface (spec : GuestSpec Request Image Site LoadFault Edge L G) where
   api : API Request Image Site LoadFault Edge L G
