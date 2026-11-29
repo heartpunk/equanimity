@@ -158,3 +158,18 @@ def test_unmodeled_step_leaves_next_instruction_available(tmp_path: Path) -> Non
     with pytest.raises(UnsupportedInstructionError, match="Iop_PRem1F64"):
         api.step(image, 0x401000)
     assert api.step(image, 0x401002).outcomes
+
+
+@pytest.mark.parametrize(("code", "reason"), [
+    ("0f31", "external clock"),
+    ("0f01f9", "external clock"),
+    ("db28", "loadF80le"),
+])
+def test_known_missing_model_is_site_local(tmp_path: Path, code: str, reason: str) -> None:
+    binary = tmp_path / "unmodeled"
+    write_fixture(binary, [("_fixture", 0, bytes.fromhex(code + "90"))])
+    api = Equanimity()
+    image = api.load(LoadRequest(binary))
+    with pytest.raises(UnsupportedInstructionError, match=reason):
+        api.step(image, 0x401000)
+    assert api.step(image, 0x401000 + len(bytes.fromhex(code))).outcomes
