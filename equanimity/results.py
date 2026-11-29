@@ -31,14 +31,6 @@ class Catalog:
 
 
 @dataclass(frozen=True)
-class Write:
-    address: TypedExpr
-    value: TypedExpr
-    size: int
-    condition: TypedExpr | None
-
-
-@dataclass(frozen=True)
 class Outcome:
     outcome_id: int
     guard: TypedExpr
@@ -47,20 +39,12 @@ class Outcome:
     target_value: int | None
     jumpkind: str
     fault_kind: str | None
-    writes: tuple[Write, ...]
 
 
 class ExpressionDAG(TypedDict):
     encoding: str
     roots: list[int]
     nodes: list[dict[str, object]]
-
-
-class WriteWire(TypedDict):
-    address: int
-    value: int
-    size: int
-    condition: int | None
 
 
 class OutcomeWire(TypedDict):
@@ -71,7 +55,6 @@ class OutcomeWire(TypedDict):
     target_value: int | None
     jumpkind: str
     fault_kind: str | None
-    writes: list[WriteWire]
 
 
 class StepWire(TypedDict):
@@ -100,14 +83,7 @@ class StepResult:
                 "outcome_id": item.outcome_id, "guard": add(item.guard),
                 "updates": [add(expr) for expr in item.updates.values()],
                 "target": add(item.target), "target_value": item.target_value,
-                "jumpkind": item.jumpkind, "fault_kind": item.fault_kind, "writes": [],
+                "jumpkind": item.jumpkind, "fault_kind": item.fault_kind,
             })
-        # Append write roots after all established guard/update/target indices.
-        for record, item in zip(outcomes, self.outcomes, strict=True):
-            record["writes"] = [
-                {"address": add(w.address), "value": add(w.value), "size": w.size,
-                 "condition": None if w.condition is None else add(w.condition)}
-                for w in item.writes
-            ]
         return {"kind": "step", "address": self.address, "source_guard": 0,
                 "expression_dag": cast(ExpressionDAG, typed_expr_roots_dag(tuple(roots))), "outcomes": outcomes}

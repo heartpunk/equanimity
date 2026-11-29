@@ -113,14 +113,6 @@ class CanonicalDeclaration:
     index_width: int | None = None
 
 
-@dataclass(frozen=True, eq=False)
-class MemoryWrite:
-    address: z3.BitVecRef
-    value: z3.BitVecRef
-    size: int
-    condition: z3.BoolRef | None = None
-
-
 @dataclass(frozen=True)
 class InstructionOutcome:
     outcome_id: int
@@ -129,7 +121,6 @@ class InstructionOutcome:
     target: z3.BitVecRef
     target_value: int | None
     jumpkind: str
-    writes: tuple[MemoryWrite, ...]
     fault_kind: str | None = None
 
 
@@ -142,7 +133,7 @@ class InstructionOutcomeFamily:
 
 class _StateGlobals(TypedDict, total=False):
     _eq_memory_reads: dict[str, MemoryRead]
-    _eq_memory_writes: tuple[MemoryWrite, ...]
+    _eq_memory_written: bool
     _eq_memory_expr: z3.ArrayRef
     _eq_capture_selectors: bool
     _eq_selector_assignments: dict[str, int]
@@ -453,10 +444,8 @@ def _memory_write_hook(state: AMD64State) -> None:
         condition_z3 = claripy_to_z3(condition) if condition is not None else None
     if condition_z3 is not None:
         updated = z3.If(condition_z3, updated, current)
-    writes = list(_globals(state).get("_eq_memory_writes", ()))
-    writes.append(MemoryWrite(address_z3, value_z3, size, condition_z3))
     _globals(state)["_eq_memory_expr"] = updated
-    _globals(state)["_eq_memory_writes"] = tuple(writes)
+    _globals(state)["_eq_memory_written"] = True
 
 
 # VEX represents these architectural finite selectors in larger BV storage.
@@ -576,7 +565,7 @@ def fresh_instruction_state(
     _globals(state)["_eq_flag_bvs"] = flag_bvs
     _globals(state)["_eq_memory_expr"] = canonical_memory()
     _globals(state)["_eq_memory_reads"] = {}
-    _globals(state)["_eq_memory_writes"] = ()
+    _globals(state)["_eq_memory_written"] = False
     state.inspect.b(
         EventType.ADDRESS_CONCRETIZATION,
         when=_angr.BP_BEFORE,
@@ -667,20 +656,6 @@ def _post_updates(post: AMD64State, source: int) -> dict[str, z3.ExprRef]:
     return updates
 
 
-def _resolved_writes(post: AMD64State) -> tuple[MemoryWrite, ...]:
-    reads = _globals(post).get("_eq_memory_reads", {})
-    return tuple(
-        MemoryWrite(
-            _resolve_memory_reads(write.address, reads),
-            _resolve_memory_reads(write.value, reads),
-            write.size,
-            _resolve_memory_reads(write.condition, reads)
-            if write.condition is not None else None,
-        )
-        for write in _globals(post).get("_eq_memory_writes", ())
-    )
-
-
 def _symbolic_target_update(
     post: AMD64State,
     updates: dict[str, z3.ExprRef],
@@ -755,8 +730,7 @@ def normalize_outcomes(source: int, mnemonic: str, successors: tuple[AMD64State,
         guard = (z3.And(*constraints) if constraints else
                  z3.BoolVal(True, ctx=LTS_EXTRACTION_CONTEXT))
         updates = _post_updates(post, source)
-        writes = _resolved_writes(post)
-        if writes:
+        if _globals(post)["_eq_memory_written"]:
             updates[MEMORY_NAME] = _resolve_memory_reads(
                 _globals(post)["_eq_memory_expr"], reads,
             )
@@ -770,7 +744,6 @@ def normalize_outcomes(source: int, mnemonic: str, successors: tuple[AMD64State,
             target=target,
             target_value=target_value,
             jumpkind=jumpkind,
-            writes=writes,
             fault_kind=_architectural_fault_kind(
                 mnemonic,
                 jumpkind,
