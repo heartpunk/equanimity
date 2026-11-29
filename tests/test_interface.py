@@ -9,7 +9,7 @@ import pytest
 import z3
 from ayxg.z3 import declaration_variables, expr_to_z3
 
-from equanimity import Equanimity, LoadRequest
+from equanimity import Equanimity, LoadRequest, UnsupportedInstructionError
 from elf import write_fixture
 
 
@@ -148,3 +148,13 @@ def test_indirect_transfer_at_explicit_address(tmp_path: Path) -> None:
         api.step(image, 0)
     with pytest.raises(ValueError, match="unknown image handle"):
         Equanimity().step(image, 0x401005)
+
+
+def test_unmodeled_step_leaves_next_instruction_available(tmp_path: Path) -> None:
+    binary = tmp_path / "fprem"
+    write_fixture(binary, [("_fixture", 0, bytes.fromhex("d9f890"))])
+    api = Equanimity()
+    image = api.load(LoadRequest(binary))
+    with pytest.raises(UnsupportedInstructionError, match="Iop_PRemF64"):
+        api.step(image, 0x401000)
+    assert api.step(image, 0x401002).outcomes
