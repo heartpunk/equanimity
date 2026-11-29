@@ -23,11 +23,11 @@ from ._profile import (
 from ._state import canonical_declarations
 from ._records import Inventory, LoadedImage, Graph
 from ._state import InstructionOutcomeFamily
-from .results import Catalog, Occurrence, Outcome, StepResult, Write
+from .results import Catalog, Occurrence, Outcome, StepResult
 from .stages import Engine
 
 __all__ = ["Equanimity", "LoadRequest", "Image", "InventoryPolicy", "exact_symbol_inventory_policy",
-           "Catalog", "Occurrence", "Outcome", "StepResult", "Write"]
+           "Catalog", "Occurrence", "Outcome", "StepResult"]
 
 
 @dataclass(frozen=True, eq=False)
@@ -80,12 +80,9 @@ def _result(family: InstructionOutcomeFamily, declarations: tuple[Declaration, .
         for item in family.outcomes:
             updates = {d.name: (expr_from_z3(item.updates[d.name]) if d.name in item.updates
                                  else TypedExpr.var(d.name, d.sort)) for d in declarations}
-            writes = tuple(Write(expr_from_z3(w.address), expr_from_z3(w.value), w.size,
-                                 expr_from_z3(w.condition) if w.condition is not None else None)
-                           for w in item.writes)
             outcomes.append(Outcome(item.outcome_id, expr_from_z3(item.guard), MappingProxyType(updates),
                                     expr_from_z3(item.target), item.target_value, item.jumpkind,
-                                    item.fault_kind, writes))
+                                    item.fault_kind))
         return StepResult(family.source, expr_from_z3(family.source_guard), tuple(outcomes))
 
 

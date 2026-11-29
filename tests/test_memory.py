@@ -23,7 +23,6 @@ def store(memory: z3.ArrayRef, address: z3.BitVecRef, value: z3.BitVecRef, size:
 def test_conditional_write(tmp_path: Path, code: str, size: int) -> None:
     _, _, _, step, v, ctx = fixture(tmp_path/"compare", code + "c3")
     outcome, = step.outcomes
-    write, = outcome.writes
     def decode(expr: TypedExpr) -> z3.ExprRef:
         return expr_to_z3(expr, v, ctx)
     def low(name: str) -> z3.BitVecRef:
@@ -33,11 +32,6 @@ def test_conditional_write(tmp_path: Path, code: str, size: int) -> None:
     expected = low("rax") if size == 4 else z3.Concat(low("rdx"), low("rax"))
     desired = low("rcx") if size == 4 else z3.Concat(low("rcx"), low("rbx"))
     match = old == expected
-    assert write.size == size
-    prove(decode(write.address) == address)
-    prove(decode(write.value) == desired)
-    assert write.condition is not None
-    prove(decode(write.condition) == match)
     post = decode(outcome.updates["mem"])
     for branch, memory in [(match, store(v.memory, address, desired, size)), (~match, v.memory)]:
         guard = z3.And(boolean(decode(step.source_guard)), boolean(decode(outcome.guard)), branch)
@@ -65,17 +59,39 @@ def test_little_endian_access(tmp_path: Path, size: int, load: str, save: str) -
             prove(expr_to_z3(outcome.updates["mem"], v, ctx) == store(v.memory, at, v.bv("rax"), size))
 
 
-def test_write_evidence_survives_json(tmp_path: Path) -> None:
+def test_rep_movsb_memory_depends_on_count(tmp_path: Path) -> None:
+    _, _, _, step, v, ctx = fixture(tmp_path/"rep", "f3a4c3")
+    src, dst, count = (v.bv(name) for name in ("rsi", "rdi", "rcx"))
+    zero = count == 0
+    expected = z3.If(zero, v.memory, z3.Store(v.memory, dst, v.memory[src]))
+    saw_zero = saw_nonzero = False
+    for outcome in step.outcomes:
+        guard = boolean(expr_to_z3(outcome.guard, v, ctx))
+        post = expr_to_z3(outcome.updates["mem"], v, ctx)
+        prove(z3.Implies(guard, post == expected))
+        solver = z3.Solver(ctx=ctx)
+        solver.add(guard, zero)
+        saw_zero |= solver.check() == z3.sat
+        solver = z3.Solver(ctx=ctx)
+        solver.add(guard, ~zero)
+        saw_nonzero |= solver.check() == z3.sat
+    assert saw_zero and saw_nonzero
+
+
+def test_step_wire_has_only_transformer_roots(tmp_path: Path) -> None:
     import json
     _, _, _, step, _, _ = fixture(tmp_path/"cmp", "f0410fb109c3")
     wire = json.loads(json.dumps(step.to_data()))
-    write, = wire["outcomes"][0]["writes"]
-    assert write["size"] == 4
+    outcome, = wire["outcomes"]
+    assert set(outcome) == {
+        "outcome_id", "guard", "updates", "target", "target_value", "jumpkind", "fault_kind",
+    }
+    indices = [wire["source_guard"], outcome["guard"], *outcome["updates"], outcome["target"]]
     dag = wire["expression_dag"]
-    for field in ("address", "value", "condition"):
-        assert type(write[field]) is int
-        node = dag["nodes"][dag["roots"][write[field]]]
-        assert node["sort"]["kind"] == ("bool" if field == "condition" else "bv")
+    assert indices == list(range(len(dag["roots"])))
+    memory_index = list(step.outcomes[0].updates).index("mem")
+    memory_node = dag["nodes"][dag["roots"][outcome["updates"][memory_index]]]
+    assert memory_node["sort"]["kind"] == "array"
 
 
 @pytest.mark.parametrize("code", ["ffd0", "e800200000", "ffd0c3", "e800200000c3"])

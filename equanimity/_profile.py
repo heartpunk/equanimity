@@ -249,7 +249,7 @@ def terminal(q: Lifted, *, fault: str, jumpkind: str, writes_ip: bool) -> Instru
         InstructionOutcome(
             outcome_id=0, guard=z3.BoolVal(True, ctx=LTS_EXTRACTION_CONTEXT),
             updates={AMD64_LAYOUT.ip_view: target} if writes_ip else {},
-            target=target, target_value=pc, jumpkind=jumpkind, writes=(),
+            target=target, target_value=pc, jumpkind=jumpkind,
             fault_kind=fault,
         ),
     ))
