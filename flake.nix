@@ -7,7 +7,7 @@
   inputs = {
     ifrl.url = "github:heartpunk/ifrl/828fb149432916f8830e6e2b45d06691ae16ceea";
     ayxg = {
-      url = "github:heartpunk/ayxg/ac79cf22a6812507d4f9b5da893238e6815e9dca";
+      url = "github:heartpunk/ayxg/c336c6852fa41de093fe82ded7b11067f28f28d2";
       inputs.ifrl.follows = "ifrl";
     };
     nixpkgs.follows = "ifrl/nixpkgs";
