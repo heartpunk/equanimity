@@ -119,11 +119,18 @@ class Lifted:
     site: At
     block: Block
 
+    @property
+    def irsb(self) -> IRSB:
+        block = self.block.vex
+        if not isinstance(block, IRSB):
+            raise UnsupportedInstructionError(f"expected a PyVEX block at {self.site.pc:#x}")
+        return block
+
 
 class PrepareVexBlock(Stage[Lifted, IRSB | None]):
     def perform(self, engine: Engine, q: Lifted) -> IRSB | None:
         # Address-based steps must execute the block lifted from the site's exact bytes.
-        return q.block.vex if q.site.decoded is not None else None
+        return q.irsb if q.site.decoded is not None else None
 
 
 class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
@@ -133,7 +140,7 @@ class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
         if decoded is not None:
             if decoded.mnemonic in {"rdtsc", "rdtscp"}:
                 raise UnsupportedInstructionError("timestamp counter requires an external clock input")
-            irsb = block.vex
+            irsb = q.irsb
             if (irsb.jumpkind == "Ijk_NoDecode" or irsb.instructions != 1
                     or tuple(irsb.instruction_addresses) != (pc,) or irsb.size != decoded.size):
                 raise UnsupportedInstructionError(f"VEX cannot lift the decoded instruction at {pc:#x}")
@@ -142,8 +149,8 @@ class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
             if block.vex.instructions != 1 or len(block.capstone.insns) != 1:
                 raise Amd64AdapterError(f"expected one instruction at {pc:#x}")
             mnemonic = block.capstone.insns[0].mnemonic
-        irsb = engine.call(PrepareVexBlock, q)
-        posts = engine.call(AngrAttempt, AttemptRequest(q.site, irsb=irsb))
+        prepared = engine.call(PrepareVexBlock, q)
+        posts = engine.call(AngrAttempt, AttemptRequest(q.site, irsb=prepared))
         return normalize_outcomes(pc, mnemonic, posts)
 
 
@@ -285,13 +292,16 @@ def exact_ud2(frame: Invocation) -> bool:
 
 
 def unsigned_division(frame: Invocation) -> bool:
-    return frame.request_for(PrepareVexBlock).block.capstone.insns[0].mnemonic == "div"
+    q = frame.request_for(PrepareVexBlock)
+    if q.site.decoded is not None:
+        return q.site.decoded.mnemonic == "div"
+    return str(q.block.capstone.insns[0].mnemonic) == "div"
 
 
 @Aspect
 def correct_division_fault(engine: Engine, q: Lifted) -> Advice[IRSB | None]:
     operand, = q.block.capstone.insns[0].operands
-    yield Return(unsigned_division_block(q.block.vex, operand.size))
+    yield Return(unsigned_division_block(q.irsb, operand.size))
 
 
 def user_hlt(frame: Invocation) -> bool:

@@ -7,6 +7,7 @@ from equanimity._binary_inventory import PinnedBinary
 from equanimity._records import Instruction
 from equanimity._state import AMD64State, InstructionOutcomeFamily, _PsadbwEngine, _SelectorSplitRequired, angr_successors_checked
 import pytest
+from pyvex import IRSB
 from aspectlib import Aspect, Proceed
 
 from equanimity.stages import Engine, Rule, Stage, current
@@ -72,23 +73,28 @@ def test_profile_attempt_order_and_failure_scope(tmp_path: Path, monkeypatch: py
 
     api = Equanimity()
     path = tmp_path/"attempts"
-    write_fixture(path, [("fn", 0, bytes.fromhex("4801d8660ff6c1db070f0b"))])
+    write_fixture(path, [("fn", 0, bytes.fromhex("4801d8660ff6c1f7f1db070f0b"))])
     image = api.load(LoadRequest(path, exact_symbol_inventory_policy(("fn",), open_transfers=True)))
-    add, sad, fild, ud2 = api.cfg(image).occurrences
+    add, sad, div, fild, ud2 = api.cfg(image).occurrences
 
     checks = []
     original = angr_successors_checked
-    def trace(project: angr.Project, state: AMD64State, source: int, vex: _PsadbwEngine | None) -> tuple[AMD64State, ...]:
+    def trace(project: angr.Project, state: AMD64State, source: int, vex: _PsadbwEngine | None,
+              *, irsb: IRSB | None = None) -> tuple[AMD64State, ...]:
         frame = current.get()
         assert frame is not None
+        assert (irsb is not None) == (source == div.canonical_address)
         checks.append((frame.request_for(stages.AngrAttempt).selectors, state, type(vex).__name__))
-        return original(project, state, source, vex)
+        return original(project, state, source, vex, irsb=irsb)
     monkeypatch.setattr(stages, "angr_successors_checked", trace)
     api.step(image, add)
     assert [kind for _, _, kind in checks] == ["NoneType"]
     checks.clear()
     api.step(image, sad)
     assert [kind for _, _, kind in checks] == ["_PsadbwEngine"]
+    checks.clear()
+    api.step(image, div)
+    assert [kind for _, _, kind in checks] == ["NoneType"]
     checks.clear()
     api.step(image, ud2)
     assert not checks
@@ -123,6 +129,7 @@ def test_hint_ancestry_and_hint_free_profile(tmp_path: Path, monkeypatch: pytest
     image = api.load(LoadRequest(path, policy))
     other = api.load(LoadRequest(path, policy))
     foreign = api._session(other).pinned
+    assert foreign is not None
     seen = []
     def summarize(pinned: PinnedBinary, instructions: list[Instruction], *, summarize: Callable[[int], InstructionOutcomeFamily]) -> list[int]:
         frame = current.get()
@@ -134,13 +141,14 @@ def test_hint_ancestry_and_hint_free_profile(tmp_path: Path, monkeypatch: pytest
         summarize(instructions[0]["address"])
         return []
     original = angr_successors_checked
-    def attempt(project: angr.Project, state: AMD64State, source: int, vex: _PsadbwEngine | None) -> tuple[AMD64State, ...]:
+    def attempt(project: angr.Project, state: AMD64State, source: int, vex: _PsadbwEngine | None,
+              *, irsb: IRSB | None = None) -> tuple[AMD64State, ...]:
         frame = current.get()
         assert frame is not None
         seen.append(type(frame.stage))
         assert frame.nearest_parent(stages.Step) is not None
         assert frame.nearest_parent(stages.DispatchHints) is not None
-        return original(project, state, source, vex)
+        return original(project, state, source, vex, irsb=irsb)
     monkeypatch.setattr(stages, "recover_block_dispatch", summarize)
     monkeypatch.setattr(stages, "angr_successors_checked", attempt)
     cfg = api.cfg(image)
