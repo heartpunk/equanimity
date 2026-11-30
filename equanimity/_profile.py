@@ -11,11 +11,14 @@ import z3
 from aspectlib import Aspect, Proceed, Return
 
 from angr.block import Block
+from pyvex import IRSB
 from ._records import Graph, Instruction, Ranges
 from .stages import Engine, Invocation, Analysis, RuntimePhase, Stage, Rule
 from ._binary_inventory import InventoryPolicy, PinnedBinary, inventory_project, load_pinned_binary
 from ._binary_cfg import build_static_cfg
 from ._loaded_image import load_object_set
+from ._errors import UnsupportedInstructionError
+from ._static_scan import StaticScanScope, StaticSite
 from ._amd64_terminals import is_ud2_instruction
 from ._dispatch import recover_block_dispatch
 from ._state import (
@@ -28,22 +31,26 @@ from ._state import (
 @dataclass(frozen=True)
 class LoadRequest:
     artifact: Path
-    policy: InventoryPolicy
+    policy: InventoryPolicy | None = None
     objects: Path | None = None
     provider_manifest: Path | None = None
     code_ranges: Ranges | None = None
+    sha256: str | None = None
+    static_scan: StaticScanScope | None = None
 
 
 @dataclass(frozen=True)
 class At:
-    image: PinnedBinary
+    project: _angr.Project
     pc: int
+    decoded: StaticSite | None = None
 
 
 @dataclass(frozen=True)
 class AttemptRequest:
     site: At
     selectors: tuple[tuple[str, int], ...] = ()
+    irsb: IRSB | None = None
 
 
 @dataclass(frozen=True)
@@ -57,8 +64,14 @@ class HintRequest:
     instructions: tuple[Instruction, ...]
 
 
-class Load(RuntimePhase[LoadRequest, PinnedBinary]):
-    def perform(self, engine: Engine, q: LoadRequest) -> PinnedBinary:
+class Load(RuntimePhase[LoadRequest, PinnedBinary | _angr.Project]):
+    def perform(self, engine: Engine, q: LoadRequest) -> PinnedBinary | _angr.Project:
+        if q.policy is None:
+            if q.provider_manifest is not None or q.code_ranges is not None:
+                raise ValueError("legacy manifest and code ranges require an inventory policy")
+            return load_object_set(q.artifact, q.objects)
+        if q.static_scan is not None:
+            raise ValueError("static scan and legacy inventory policy are mutually exclusive")
         if q.provider_manifest is not None and (q.objects is not None or q.code_ranges):
             raise ValueError("provider manifest requires its own object and scope policy")
         if q.provider_manifest is not None:
@@ -71,7 +84,7 @@ class Load(RuntimePhase[LoadRequest, PinnedBinary]):
 class FreshState(Stage[AttemptRequest, AMD64State]):
     def perform(self, engine: Engine, q: AttemptRequest) -> AMD64State:
         return fresh_instruction_state(
-            q.site.image.project, q.site.pc, selector_assignments=dict(q.selectors),
+            q.site.project, q.site.pc, selector_assignments=dict(q.selectors),
         )
 
 
@@ -84,7 +97,9 @@ class AngrAttempt(Stage[AttemptRequest, tuple[AMD64State, ...]]):
     def perform(self, engine: Engine, q: AttemptRequest) -> tuple[AMD64State, ...]:
         pre = engine.call(FreshState, q)
         vex = engine.call(SelectVexEngine, q)
-        return angr_successors_checked(q.site.image.project, pre, q.site.pc, vex)
+        if q.irsb is None:
+            return angr_successors_checked(q.site.project, pre, q.site.pc, vex)
+        return angr_successors_checked(q.site.project, pre, q.site.pc, vex, irsb=q.irsb)
 
 
 @dataclass(frozen=True)
@@ -107,6 +122,16 @@ class Lifted:
 class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
     def perform(self, engine: Engine, q: Lifted) -> InstructionOutcomeFamily:
         pc, block = q.site.pc, q.block
+        decoded = q.site.decoded
+        if decoded is not None:
+            if decoded.mnemonic in {"rdtsc", "rdtscp"}:
+                raise UnsupportedInstructionError("timestamp counter requires an external clock input")
+            irsb = block.vex
+            if (irsb.jumpkind == "Ijk_NoDecode" or irsb.instructions != 1
+                    or tuple(irsb.instruction_addresses) != (pc,) or irsb.size != decoded.size):
+                raise UnsupportedInstructionError(f"VEX cannot lift the decoded instruction at {pc:#x}")
+            posts = engine.call(AngrAttempt, AttemptRequest(q.site, irsb=irsb))
+            return normalize_outcomes(pc, decoded.mnemonic, posts)
         if block.vex.instructions != 1 or len(block.capstone.insns) != 1:
             raise Amd64AdapterError(f"expected one instruction at {pc:#x}")
         posts = engine.call(AngrAttempt, AttemptRequest(q.site))
@@ -116,7 +141,15 @@ class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
 class Step(RuntimePhase[At, InstructionOutcomeFamily]):
     def perform(self, engine: Engine, q: At) -> InstructionOutcomeFamily:
         pc = _u64(q.pc, "source")
-        block = q.image.project.factory.block(pc, num_inst=1)
+        decoded = q.decoded
+        if decoded is None:
+            block = q.project.factory.block(pc, num_inst=1)
+        else:
+            if q.project.is_hooked(pc):
+                raise UnsupportedInstructionError(f"hook overrides the decoded instruction at {pc:#x}")
+            block = q.project.factory.block(
+                pc, num_inst=1, size=decoded.size, insn_bytes=decoded.instruction_bytes,
+            )
         return engine.call(ExecuteLifted, Lifted(q, block))
 
 
@@ -184,14 +217,17 @@ def under_psadbw(frame: Invocation) -> bool:
     outer = frame.nearest_parent(ExecuteLifted)
     if outer is None or outer.request_for(ExecuteLifted).site is not frame.request_for(SelectVexEngine).site:
         return False
-    insns = outer.request_for(ExecuteLifted).block.capstone.insns
+    lifted = outer.request_for(ExecuteLifted)
+    if lifted.site.decoded is not None:
+        return lifted.site.decoded.mnemonic in {"psadbw", "vpsadbw"}
+    insns = lifted.block.capstone.insns
     return len(insns) == 1 and insns[0].mnemonic in {"psadbw", "vpsadbw"}
 
 
 @Aspect
 def recover_dispatch(engine: Engine, q: HintRequest) -> Advice[tuple[int, ...]]:
     def summarize(address: int) -> InstructionOutcomeFamily:
-        return engine.call(Step, At(q.image, address))
+        return engine.call(Step, At(q.image.project, address))
 
     found = recover_block_dispatch(
         q.image, list(q.instructions), summarize=summarize,
@@ -201,7 +237,7 @@ def recover_dispatch(engine: Engine, q: HintRequest) -> Advice[tuple[int, ...]]:
 
 @Aspect
 def use_psadbw_engine(engine: Engine, q: AttemptRequest) -> Advice[_PsadbwEngine | None]:
-    project = q.site.image.project
+    project = q.site.project
     key = (_PsadbwEngine, project)
     if key not in engine.backend_cache:
         engine.backend_cache[key] = _PsadbwEngine(project)
@@ -225,6 +261,11 @@ def resolve_unique_register_offset(engine: Engine, q: AttemptRequest) -> Advice[
 
 def exact_ud2(frame: Invocation) -> bool:
     q = frame.request_for(ExecuteLifted)
+    if q.site.decoded is not None:
+        decoded = q.site.decoded
+        return is_ud2_instruction({
+            "mnemonic": decoded.mnemonic, "bytes": decoded.instruction_bytes.hex(), "size": decoded.size,
+        })
     insns = q.block.capstone.insns
     if len(insns) != 1 or insns[0].address != q.site.pc:
         return False
@@ -236,7 +277,11 @@ def exact_ud2(frame: Invocation) -> bool:
 
 def user_hlt(frame: Invocation) -> bool:
     # L0's canonical AMD64 state is explicitly the userspace/CPL3 profile.
-    b = frame.request_for(ExecuteLifted).block
+    q = frame.request_for(ExecuteLifted)
+    b = q.block
+    if q.site.decoded is not None:
+        return (q.site.decoded.mnemonic == "hlt" and b.vex.instructions == 1
+                and b.vex.size == q.site.decoded.size and b.vex.jumpkind == "Ijk_SigTRAP")
     return (b.vex.instructions == 1 and len(b.capstone.insns) == 1
             and b.capstone.insns[0].mnemonic == "hlt"
             and b.vex.jumpkind == "Ijk_SigTRAP")

@@ -9,12 +9,16 @@ from typing import cast
 from types import MappingProxyType
 from weakref import WeakKeyDictionary
 
+import angr
 from ayxg.expr import Declaration, TermSort, TypedExpr
 from ayxg.z3 import expr_from_z3, typed_conversion_cache
 
-from ._architecture import ArchitectureRecord
+from ._architecture import ArchitectureRecord, architecture_layout
 from ._binary_inventory import InventoryPolicy, PinnedBinary, exact_symbol_inventory_policy
 from ._cfg_blocks import instruction_index
+from ._errors import UnsupportedInstructionError
+from ._static_scan import (AddressRange, StaticScanScope, StaticScan, StaticSite,
+                           _ExecutableImage, _decode_at, _scan)
 from ._loaded_image import loaded_image_data
 from ._profile import (
     AngrAttempt, At, AttemptFailed, CFGAnalysis, CFGRequest, DispatchHints, ExecuteLifted,
@@ -27,21 +31,26 @@ from .results import Catalog, Occurrence, Outcome, StepResult
 from .stages import Engine
 
 __all__ = ["Equanimity", "LoadRequest", "Image", "InventoryPolicy", "exact_symbol_inventory_policy",
-           "Catalog", "Occurrence", "Outcome", "StepResult"]
+           "Catalog", "Occurrence", "Outcome", "StepResult", "AddressRange", "StaticScanScope",
+           "StaticScan", "StaticSite", "UnsupportedInstructionError"]
 
 
 @dataclass(frozen=True, eq=False)
 class Image:
-    manifest: Inventory
+    manifest: Inventory | None
     declarations: tuple[Declaration, ...]
     architecture: ArchitectureRecord
     loaded_image: LoadedImage | None
     profile: str
+    static_scan: StaticScan | None = None
 
 
 @dataclass
 class _Session:
-    pinned: PinnedBinary
+    project: angr.Project
+    pinned: PinnedBinary | None
+    executable: _ExecutableImage | None = None
+    static_sites: dict[int, StaticSite] | None = None
     catalog: Catalog | None = None
     sites: dict[int, Occurrence] | None = None
 
@@ -93,19 +102,42 @@ class Equanimity:
         self._sessions: WeakKeyDictionary[Image, _Session] = WeakKeyDictionary()
 
     def load(self, request: LoadRequest) -> Image:
+        """Load an image and record static sites only when requested.
+
+        Use LoadRequest(artifact, static_scan=scope) for a bounded scan.
+        With no policy or scan, load without discovering instruction sites.
+        """
         with _backend_lock:
             expected = sha256(request.artifact.read_bytes()).hexdigest()
-            pinned = self._engine.call(Load, request)
-            if expected != pinned.manifest["image_sha256"]:
+            if request.sha256 is not None and request.sha256 != expected:
+                raise ValueError("artifact hash mismatch")
+            loaded = self._engine.call(Load, request)
+            if isinstance(loaded, PinnedBinary):
+                pinned, project = loaded, loaded.project
+            else:
+                pinned, project = None, loaded
+            if pinned is not None and expected != pinned.manifest["image_sha256"]:
                 raise ValueError("artifact changed while loading")
+            if project.arch.name != "AMD64" or project.arch.bits != 64:
+                raise ValueError("expected an AMD64 image")
             declarations = tuple(Declaration(d.name, TermSort.array(cast(int, d.index_width), d.width)
                                              if d.sort == "array" else TermSort.bv(d.width))
-                                 for d in canonical_declarations(pinned.project.arch))
-            from ._architecture import architecture_layout
-            snapshot = None if request.provider_manifest else loaded_image_data(pinned.project)
-            image = Image(deepcopy(pinned.manifest), declarations, architecture_layout(pinned.project.arch).to_data(),
-                          snapshot, "equanimity-l0-amd64-cpl3-v1")
-            self._sessions[image] = _Session(pinned)
+                                 for d in canonical_declarations(project.arch))
+            snapshot = None if request.provider_manifest else loaded_image_data(project)
+            executable = None
+            scan = None
+            if pinned is None:
+                assert snapshot is not None
+                executable = _ExecutableImage.from_snapshot(snapshot)
+                if request.static_scan is not None:
+                    scan = _scan(project, executable, request.static_scan)
+            if sha256(request.artifact.read_bytes()).hexdigest() != expected:
+                raise ValueError("artifact changed while loading")
+            image = Image(deepcopy(pinned.manifest) if pinned is not None else None,
+                          declarations, architecture_layout(project.arch).to_data(), snapshot,
+                          "equanimity-l0-amd64-cpl3-v1", scan)
+            sites = {site.address: site for site in scan.sites} if scan is not None else None
+            self._sessions[image] = _Session(project, pinned, executable, sites)
             return image
 
     def _session(self, image: Image) -> _Session:
@@ -114,6 +146,8 @@ class Equanimity:
         return self._sessions[image]
 
     def _discover(self, session: _Session) -> Catalog:
+        if session.pinned is None:
+            raise ValueError("image was loaded without a legacy inventory policy")
         if session.catalog is None:
             graph = self._engine.call(CFGAnalysis, CFGRequest(session.pinned))
             catalog = _catalog(session.pinned, graph)
@@ -126,12 +160,34 @@ class Equanimity:
             catalog = self._discover(self._session(image))
             return Catalog(deepcopy(catalog.graph), catalog.occurrences)
 
-    def step(self, image: Image, occurrence: Occurrence) -> StepResult:
+    def step(self, image: Image, occurrence: int | Occurrence) -> StepResult:
+        """Interpret one site from a fresh state.
+
+        An address-based image with a scan accepts only its recorded sites.
+        Without a scan, the supplied address is the instruction anchor.
+        Decoded sites with missing semantics raise UnsupportedInstructionError.
+        """
         with _backend_lock:
             session = self._session(image)
-            self._discover(session)
-            assert session.sites is not None
-            if type(occurrence) is not Occurrence or session.sites.get(occurrence.static_occurrence_id) != occurrence:
-                raise ValueError("occurrence differs from the checked inventory")
-            family = self._engine.call(Step, At(session.pinned, occurrence.canonical_address))
+            site = occurrence
+            if session.executable is not None:
+                if type(site) is not int or not 0 <= site < 1 << 64:
+                    raise ValueError("expected a mapped instruction address")
+                if session.static_sites is None:
+                    decoded = _decode_at(session.project, session.executable, site)
+                else:
+                    decoded = session.static_sites.get(site)
+                if decoded is None:
+                    raise ValueError(f"no known instruction boundary at {site:#x}")
+                try:
+                    family = self._engine.call(Step, At(session.project, site, decoded))
+                except (angr.errors.UnsupportedIROpError, angr.errors.UnsupportedCCallError,
+                        angr.errors.UnsupportedDirtyError, angr.errors.SimIRSBNoDecodeError) as exc:
+                    raise UnsupportedInstructionError(str(exc)) from exc
+            else:
+                self._discover(session)
+                assert session.sites is not None
+                if type(site) is not Occurrence or session.sites.get(site.static_occurrence_id) != site:
+                    raise ValueError("occurrence differs from the checked inventory")
+                family = self._engine.call(Step, At(session.project, site.canonical_address))
             return _result(family, image.declarations)
