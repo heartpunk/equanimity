@@ -46,22 +46,22 @@ def test_scan_honors_exclusions_and_range_ends(tmp_path: Path) -> None:
 
 
 def test_scan_preserves_identity_and_does_not_claim_vex_support(tmp_path: Path) -> None:
-    path = tmp_path / "fprem"
-    write_fixture(path, [("entry", 0, bytes.fromhex("d9f8b8010000000f0b"))])
+    path = tmp_path / "fprem1"
+    write_fixture(path, [("entry", 0, bytes.fromhex("d9f5b8010000000f0b"))])
     api = Equanimity()
     image = api.load(LoadRequest(path, static_scan=StaticScanScope((AddressRange(BASE, BASE + 9),))))
     scan = image.static_scan
     assert scan is not None
-    fprem, mov, ud2 = scan.sites
-    assert (fprem.mnemonic, fprem.size, mov.address) == ("fprem", 2, BASE + 2)
+    fprem1, mov, ud2 = scan.sites
+    assert (fprem1.mnemonic, fprem1.size, mov.address) == ("fprem1", 2, BASE + 2)
     assert (mov.operands, mov.instruction_bytes.hex()) == ("eax, 1", "b801000000")
     assert image.loaded_image is not None
     obj, = image.loaded_image["objects"]
     assert all((site.image_sha256, site.mapped_base) == (obj["sha256"], obj["mapped_base"])
                for site in scan.sites)
     assert not scan.unresolved and not scan.unexamined
-    with pytest.raises(UnsupportedInstructionError, match="Iop_PRemF64"):
-        api.step(image, fprem.address)
+    with pytest.raises(UnsupportedInstructionError, match="Iop_PRem1F64"):
+        api.step(image, fprem1.address)
     assert api.step(image, mov.address).outcomes[0].target_value == ud2.address
     assert api.step(image, ud2.address).outcomes[0].fault_kind == "invalid_opcode"
 
