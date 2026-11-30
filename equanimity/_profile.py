@@ -24,7 +24,7 @@ from ._amd64_terminals import is_ud2_instruction
 from ._dispatch import recover_block_dispatch
 from ._state import (
     AMD64State, AMD64_LAYOUT, LTS_EXTRACTION_CONTEXT, Amd64AdapterError, InstructionOutcome,
-    InstructionOutcomeFamily, _PsadbwEngine, _SELECTOR_DOMAINS, _SelectorSplitRequired,
+    InstructionOutcomeFamily, _PclmulEngine, _PsadbwEngine, _SELECTOR_DOMAINS, _SelectorSplitRequired,
     _concretize_unique_register_read_offset, _u64, angr_successors_checked,
     fresh_instruction_state, normalize_outcomes, source_rip_guard,
 )
@@ -89,8 +89,8 @@ class FreshState(Stage[AttemptRequest, AMD64State]):
         )
 
 
-class SelectVexEngine(Stage[AttemptRequest, _PsadbwEngine | None]):
-    def perform(self, engine: Engine, q: AttemptRequest) -> _PsadbwEngine | None:
+class SelectVexEngine(Stage[AttemptRequest, _angr.engines.UberEngine | None]):
+    def perform(self, engine: Engine, q: AttemptRequest) -> _angr.engines.UberEngine | None:
         return None   # use angr's regular engine
 
 
@@ -240,6 +240,27 @@ def under_psadbw(frame: Invocation) -> bool:
     return len(insns) == 1 and insns[0].mnemonic in {"psadbw", "vpsadbw"}
 
 
+def under_register_pclmul(frame: Invocation) -> bool:
+    outer = frame.nearest_parent(ExecuteLifted)
+    if outer is None:
+        return False
+    lifted = outer.request_for(ExecuteLifted)
+    if lifted.site is not frame.request_for(SelectVexEngine).site:
+        return False
+    decoded = lifted.site.decoded
+    raw = decoded.instruction_bytes if decoded is not None else lifted.block.bytes
+    # The pinned lift for legacy REX.W clears the upper destination bits.
+    # Restrict this helper to 66, optionally a non-W REX, and a register ModRM.
+    return (
+        raw is not None
+        and len(raw) in (6, 7)
+        and raw[0] == 0x66
+        and (len(raw) == 6 or 0x40 <= raw[1] <= 0x47)
+        and raw[-5:-2] == b"\x0f\x3a\x44"
+        and raw[-2] >= 0xc0
+    )
+
+
 @Aspect
 def recover_dispatch(engine: Engine, q: HintRequest) -> Advice[tuple[int, ...]]:
     def summarize(address: int) -> InstructionOutcomeFamily:
@@ -252,12 +273,21 @@ def recover_dispatch(engine: Engine, q: HintRequest) -> Advice[tuple[int, ...]]:
 
 
 @Aspect
-def use_psadbw_engine(engine: Engine, q: AttemptRequest) -> Advice[_PsadbwEngine | None]:
+def use_psadbw_engine(engine: Engine, q: AttemptRequest) -> Advice[_angr.engines.UberEngine | None]:
     project = q.site.project
     key = (_PsadbwEngine, project)
     if key not in engine.backend_cache:
         engine.backend_cache[key] = _PsadbwEngine(project)
     yield Return(cast(_PsadbwEngine, engine.backend_cache[key]))
+
+
+@Aspect
+def use_pclmul_engine(engine: Engine, q: AttemptRequest) -> Advice[_angr.engines.UberEngine | None]:
+    project = q.site.project
+    key = (_PclmulEngine, project)
+    if key not in engine.backend_cache:
+        engine.backend_cache[key] = _PclmulEngine(project)
+    yield Return(cast(_PclmulEngine, engine.backend_cache[key]))
 
 
 def preparing_attempt(frame: Invocation) -> bool:
@@ -347,6 +377,7 @@ V0_RULES = (
     Rule(PrepareVexBlock, unsigned_division, correct_division_fault),
     Rule(FreshState, preparing_attempt, resolve_unique_register_offset),
     Rule(SelectVexEngine, under_psadbw, use_psadbw_engine),
+    Rule(SelectVexEngine, under_register_pclmul, use_pclmul_engine),
     Rule(AngrAttempt, always, publish_attempt_failure),
     Rule(AttemptFailed, needs_selector_split, split_selector),
     Rule(DispatchHints, under_open_cfg, recover_dispatch),

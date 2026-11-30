@@ -93,6 +93,38 @@ class _PsadbwEngine(_angr.engines.UberEngine):
         return inherited(func_name, ty, args, func=func)
 
 
+def _pclmul_128(left: _claripy.ast.BV, right: _claripy.ast.BV) -> _claripy.ast.BV:
+    """Multiply two 64-bit polynomials over GF(2), without reduction."""
+    multiplicand = _claripy.ZeroExt(64, left)
+    product = _claripy.BVV(0, 128)
+    for bit in range(64):
+        # Sign extension turns one coefficient of the multiplier into a bit mask.
+        mask = _claripy.SignExt(127, _claripy.Extract(bit, bit, right))
+        product ^= (multiplicand << bit) & mask
+    return product
+
+
+class _PclmulEngine(_angr.engines.UberEngine):
+    """Supply the missing clean helper for a scoped PCLMULQDQ lift."""
+
+    def _perform_vex_expr_CCall(self, func_name: str, ty: str, args: Sequence[ActionValue],
+                                func: Callable[..., object] | None = None) -> ActionValue:
+        if func_name == "amd64g_calculate_pclmul" and func is None:
+            if ty != "Ity_I64" or len(args) != 3 or any(value.size() != 64 for value, _ in args):
+                raise Amd64AdapterError("unexpected PCLMULQDQ helper signature")
+            operands, dependencies = zip(*args)
+            left, right, half = operands
+            # VEX selects the two source lanes before calling the helper twice.
+            # The third argument selects the low (0) or high (1) result half.
+            if half.symbolic or half.concrete_value not in (0, 1):
+                raise Amd64AdapterError("unexpected PCLMULQDQ result half")
+            low = 64 if half.concrete_value == 1 else 0
+            result = _claripy.Extract(low + 63, low, _pclmul_128(left, right))
+            return result, frozenset().union(*dependencies)
+        inherited = cast(Callable[..., ActionValue], super()._perform_vex_expr_CCall)
+        return inherited(func_name, ty, args, func=func)
+
+
 _AMD64_OP_COPY: int = _angr_ccall.data["AMD64"]["OpTypes"][
     "G_CC_OP_COPY"
 ]
@@ -700,7 +732,7 @@ def _architectural_fault_kind(mnemonic: str, jumpkind: str) -> str | None:
 
 
 def angr_successors_checked(
-    project: _angr.Project, state: AMD64State, source: int, vex: _PsadbwEngine | None,
+    project: _angr.Project, state: AMD64State, source: int, vex: _angr.engines.UberEngine | None,
     *, irsb: IRSB | None = None,
 ) -> tuple[AMD64State, ...]:
     capture = _EngineFallbackCapture()
