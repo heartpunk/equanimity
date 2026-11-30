@@ -33,6 +33,8 @@ def product_coefficient(left: z3.BitVecRef, right: z3.BitVecRef, degree: int) ->
     ("660f3a44c1ff", "zmm0", "zmm1", 1, 1),
     ("66450f3a44c111", "zmm8", "zmm9", 1, 1),
     ("660f3a44c001", "zmm0", "zmm0", 1, 0),
+    # REX.X is ignored for a register source. Both operands are xmm15.
+    ("66470f3a44ffff", "zmm15", "zmm15", 1, 1),
 ])
 def test_legacy_register_pclmul(
     tmp_path: Path, encoding: str, dst: str, src: str, dst_lane: int, src_lane: int,
