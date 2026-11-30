@@ -17,6 +17,7 @@ from angr import claripy as _claripy
 from ._architecture import ArchitectureLayout, NORMALIZED_AMD64_FLAGS, architecture_layout
 
 import archinfo
+from pyvex import IRSB
 import z3
 
 
@@ -698,13 +699,16 @@ def _architectural_fault_kind(mnemonic: str, jumpkind: str) -> str | None:
     return None
 
 
-def angr_successors_checked(project: _angr.Project, state: AMD64State, source: int, vex: _PsadbwEngine | None) -> tuple[AMD64State, ...]:
+def angr_successors_checked(
+    project: _angr.Project, state: AMD64State, source: int, vex: _PsadbwEngine | None,
+    *, irsb: IRSB | None = None,
+) -> tuple[AMD64State, ...]:
     capture = _EngineFallbackCapture()
     logger = logging.getLogger("angr.engines.vex.claripy.irop")
     logger.addHandler(capture)
     try:
         options = {} if vex is None else {"engine": vex}
-        posts = project.factory.successors(state, num_inst=1, **options).all_successors
+        posts = project.factory.successors(state, num_inst=1, irsb=irsb, **options).all_successors
         if capture.messages:
             raise Amd64AdapterError(
                 f"instruction at {source:#x} requested unsupported symbolic rounding: "
