@@ -20,6 +20,7 @@ from ._loaded_image import load_object_set
 from ._errors import UnsupportedInstructionError
 from ._static_scan import StaticScanScope, StaticSite
 from ._amd64_division import unsigned_division_block
+from ._amd64_fprem import fprem_outcomes
 from ._amd64_terminals import is_ud2_instruction
 from ._dispatch import recover_block_dispatch
 from ._state import (
@@ -371,9 +372,33 @@ def return_hlt_fault(engine: Engine, q: Lifted) -> Advice[InstructionOutcomeFami
                           jumpkind=cast(str, q.block.vex.jumpkind), writes_ip=True))
 
 
+def _fprem_size(q: Lifted) -> int | None:
+    # The architectural decoder has already checked the bytes and extent.
+    # A valid FPREM need not be accepted by VEX (for example with 0x66).
+    decoded = q.site.decoded
+    if decoded is not None:
+        return decoded.size if decoded.mnemonic == "fprem" else None
+    insns = q.block.capstone.insns
+    if len(insns) == 1 and insns[0].address == q.site.pc and insns[0].mnemonic == "fprem":
+        return int(insns[0].size)
+    return None
+
+
+def is_fprem(frame: Invocation) -> bool:
+    return _fprem_size(frame.request_for(ExecuteLifted)) is not None
+
+
+@Aspect
+def return_fprem(engine: Engine, q: Lifted) -> Advice[InstructionOutcomeFamily]:
+    size = _fprem_size(q)
+    assert size is not None
+    yield Return(fprem_outcomes(q.site.pc, q.site.pc + size))
+
+
 V0_RULES = (
     Rule(ExecuteLifted, exact_ud2, return_ud_fault),
     Rule(ExecuteLifted, user_hlt, return_hlt_fault),
+    Rule(ExecuteLifted, is_fprem, return_fprem),
     Rule(PrepareVexBlock, unsigned_division, correct_division_fault),
     Rule(FreshState, preparing_attempt, resolve_unique_register_offset),
     Rule(SelectVexEngine, under_psadbw, use_psadbw_engine),
