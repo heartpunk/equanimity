@@ -106,6 +106,32 @@ def test_relation(tmp_path: Path, code: str, count: int, kind: str | None, lengt
     assert step.to_data()["expression_dag"]["encoding"] == "typed-expr-roots-dag-v1"
 
 
+def test_fchs_clears_c1_at_every_stack_top(tmp_path: Path) -> None:
+    _, _, _, step, v, ctx = fixture(tmp_path / "fchs", "d9e0c3")
+    top = v.bv("ftop")
+    registers = v.bv("fpreg")
+    guards = [boolean(expr_to_z3(outcome.guard, v, ctx)) for outcome in step.outcomes]
+    assert len(guards) == 8
+    prove(z3.Or(*guards))
+    full = v.bv("fptag") == 0x0101010101010101
+    for outcome, guard in zip(step.outcomes, guards, strict=True):
+        assert outcome.fault_kind is None
+        assert outcome.target_value == step.address + 2
+        post = {name: expr_to_z3(value, v, ctx) for name, value in outcome.updates.items()
+                if name in {"fc3210", "fpreg"}}
+        # C1 is defined on a full stack. C0, C2, and C3 are undefined.
+        status = post["fc3210"]
+        assert isinstance(status, z3.BitVecRef)
+        prove(z3.Implies(z3.And(full, guard), z3.Extract(9, 9, status) == 0))
+        # Exclude NaNs and infinities from the sign-change assertion.
+        for slot in range(8):
+            lane = z3.Extract(64 * slot + 63, 64 * slot, registers)
+            finite = z3.Extract(62, 52, lane) != 0x7ff
+            selected = z3.And(full, guard, (top & 7) == slot, finite)
+            sign_bit = z3.BitVecVal(1 << (64 * slot + 63), 512, ctx)
+            prove(z3.Implies(selected, post["fpreg"] == (registers ^ sign_bit)))
+
+
 def test_signed_division_and_remainder(tmp_path: Path) -> None:
     _, _, _, step, v, ctx = fixture(tmp_path/"idiv", "48f7f9c3")
     inputs = z3.And(v.bv("rax") == -7, v.bv("rdx") == -1, v.bv("rcx") == 3)
