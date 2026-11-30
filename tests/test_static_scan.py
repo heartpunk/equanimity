@@ -209,19 +209,14 @@ def _prove_cl_case(
     prove(z3.simplify(z3.substitute(relation, (rcx, with_cl))))
 
 
-@pytest.mark.parametrize("raw_cl", [
-    pytest.param(0, id="raw-zero"),
-    pytest.param(64, id="mask-width"),
-])
-def test_step_rcr_cl_effective_zero_preserves_state_except_known_of_gap(
-    rcr_cl: RcrPoststate, raw_cl: int,
-) -> None:
-    v, _, ctx = rcr_cl
+def test_step_rcr_cl_masked_zero_preserves_state(rcr_cl: RcrPoststate) -> None:
+    v, post, ctx = rcr_cl
     expected = dict(v)
-    # The pinned lift's zero-count OF discrepancy has a separate strict xfail.
-    del expected["rflags_OF"]
     expected["rip"] = z3.BitVecVal(BASE + 3, 64, ctx)
-    _prove_cl_case(rcr_cl, raw_cl, expected)
+    # A 64-bit rotate through carry uses only the low six bits of CL.
+    masked_count = z3.Extract(5, 0, v.bv("rcx"))
+    poststate_matches = z3.And(*(post[name] == value for name, value in expected.items()))
+    prove(z3.Implies(masked_count == 0, poststate_matches))
 
 
 def test_step_rcr_cl_over_mask_width_rotates_once(rcr_cl: RcrPoststate) -> None:
@@ -250,20 +245,3 @@ def test_step_rcr_cl_max_byte_rotates_sixty_three(rcr_cl: RcrPoststate) -> None:
         rip=z3.BitVecVal(BASE + 3, 64, ctx),
     )
     _prove_cl_case(rcr_cl, 255, expected)
-
-
-@pytest.mark.xfail(strict=True, raises=pytest.fail.Exception,
-                   reason="Pinned lift clears OF with CL=64, RBX=CF=0 and incoming OF=1")
-def test_step_rcr_cl_masked_zero_preserves_of(rcr_cl: RcrPoststate) -> None:
-    v, post, ctx = rcr_cl
-    observed = z3.simplify(z3.substitute(
-        post["rflags_OF"],
-        (v.bv("rcx"), z3.BitVecVal(64, 64, ctx)),
-        (v.bv("rbx"), z3.BitVecVal(0, 64, ctx)),
-        (v.bv("rflags_CF"), z3.BitVecVal(0, 1, ctx)),
-        (v.bv("rflags_OF"), z3.BitVecVal(1, 1, ctx)),
-    ))
-    assert z3.is_bv_value(observed)
-    if observed.as_long() == 0:
-        pytest.fail("The zero-count rotate cleared incoming OF=1")
-    assert observed.as_long() == 1

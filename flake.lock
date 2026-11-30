@@ -105,17 +105,17 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1795318535,
-        "narHash": "sha256-YwYt96i9If0aSazL4XScM3W1uLXT7SSPYvSacl/9GGc=",
+        "lastModified": 1796012770,
+        "narHash": "sha256-lE5ta5JbKeCCZG28jTmJDcWnuL2h7TMUaVKsTF9ANRY=",
         "owner": "heartpunk",
         "repo": "ifrl",
-        "rev": "828fb149432916f8830e6e2b45d06691ae16ceea",
+        "rev": "b8a22b3dbad42655169df98c6210b33a872fa22b",
         "type": "github"
       },
       "original": {
         "owner": "heartpunk",
         "repo": "ifrl",
-        "rev": "828fb149432916f8830e6e2b45d06691ae16ceea",
+        "rev": "b8a22b3dbad42655169df98c6210b33a872fa22b",
         "type": "github"
       }
     },
