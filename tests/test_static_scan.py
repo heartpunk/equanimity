@@ -1,11 +1,15 @@
 """Exercise scoped static sites and single-site semantics through load and step."""
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
+import z3
+from ayxg.z3 import declaration_variables, expr_to_z3
 
 from elf import write_fixture
 from equanimity import AddressRange, Equanimity, LoadRequest, StaticScanScope, UnsupportedInstructionError
 from equanimity import _static_scan
+from test_interface import Symbols, boolean, prove
 
 BASE = 0x401000
 
@@ -55,6 +59,45 @@ def test_scan_preserves_identity_and_does_not_claim_vex_support(tmp_path: Path) 
         api.step(image, fprem.address)
     assert api.step(image, mov.address).outcomes[0].target_value == ud2.address
     assert api.step(image, ud2.address).outcomes[0].fault_kind == "invalid_opcode"
+
+
+def test_scan_steps_unsigned_division_at_selected_address(tmp_path: Path) -> None:
+    path = tmp_path / "div"
+    # DIV EBX; DIV ECX; RET. Only the second instruction is in scope.
+    write_fixture(path, [("entry", 0, bytes.fromhex("f7f3f7f1c3"))])
+    api = Equanimity()
+    span = AddressRange(BASE + 2, BASE + 4)
+    image = api.load(LoadRequest(path, static_scan=StaticScanScope((span,))))
+    assert image.static_scan is not None
+    site, = image.static_scan.sites
+    assert site.image_sha256 == sha256(path.read_bytes()).hexdigest()
+    assert (site.address, site.instruction_bytes.hex(), site.mnemonic, site.operands) == (
+        span.start, "f7f1", "div", "ecx",
+    )
+
+    step = api.step(image, site.address)
+    assert step.address == site.address
+    ctx = z3.Context()
+    v = Symbols(declaration_variables(image.declarations, ctx))
+    at = v.bv("rip") == span.start
+    source = boolean(expr_to_z3(step.source_guard, v, ctx))
+    prove(source == at)
+    fits = z3.ULT(z3.Extract(31, 0, v.bv("rdx")), z3.Extract(31, 0, v.bv("rcx")))
+    normal: list[z3.BoolRef] = []
+    faults: list[z3.BoolRef] = []
+    for outcome in step.outcomes:
+        guard = z3.And(source, boolean(expr_to_z3(outcome.guard, v, ctx)))
+        if outcome.fault_kind is None:
+            normal.append(guard)
+            target = span.end
+        else:
+            assert outcome.fault_kind == "integer_division"
+            faults.append(guard)
+            target = span.start
+        assert outcome.target_value == target
+        prove(z3.Implies(guard, expr_to_z3(outcome.target, v, ctx) == target))
+    prove(z3.Or(z3.BoolVal(False, ctx), *normal) == z3.And(at, fits))
+    prove(z3.Or(z3.BoolVal(False, ctx), *faults) == z3.And(at, ~fits))
 
 
 def test_no_scan_load_keeps_single_site_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

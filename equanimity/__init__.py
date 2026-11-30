@@ -22,7 +22,7 @@ from ._static_scan import (AddressRange, StaticScanScope, StaticScan, StaticSite
 from ._loaded_image import loaded_image_data
 from ._profile import (
     AngrAttempt, At, AttemptFailed, CFGAnalysis, CFGRequest, DispatchHints, ExecuteLifted,
-    FreshState, Load, LoadRequest, SelectVexEngine, Step, V0_RULES,
+    FreshState, Load, LoadRequest, PrepareVexBlock, SelectVexEngine, Step, V0_RULES,
 )
 from ._state import canonical_declarations
 from ._records import Inventory, LoadedImage, Graph
@@ -98,7 +98,7 @@ def _result(family: InstructionOutcomeFamily, declarations: tuple[Declaration, .
 class Equanimity:
     def __init__(self) -> None:
         self._engine = Engine((Load(), CFGAnalysis(), DispatchHints(), Step(), ExecuteLifted(),
-                               AngrAttempt(), AttemptFailed(), FreshState(), SelectVexEngine()), V0_RULES)
+                               PrepareVexBlock(), AngrAttempt(), AttemptFailed(), FreshState(), SelectVexEngine()), V0_RULES)
         self._sessions: WeakKeyDictionary[Image, _Session] = WeakKeyDictionary()
 
     def load(self, request: LoadRequest) -> Image:

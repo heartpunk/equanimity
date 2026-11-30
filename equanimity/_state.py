@@ -716,9 +716,12 @@ def angr_successors_checked(
             )
     finally:
         logger.removeHandler(capture)
-    for post in posts:
+    # angr retains impossible branches in all_successors. A concretely false
+    # exit (e.g. fall-through from DIV AH) can have an empty constraint list.
+    possible = tuple(post for post in posts if not post.scratch.guard.is_false())
+    for post in possible:
         _globals(post)["_eq_capture_selectors"] = False
-    return tuple(posts)
+    return possible
 
 
 def normalize_outcomes(source: int, mnemonic: str, successors: tuple[AMD64State, ...]) -> InstructionOutcomeFamily:

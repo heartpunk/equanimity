@@ -19,6 +19,7 @@ from ._binary_cfg import build_static_cfg
 from ._loaded_image import load_object_set
 from ._errors import UnsupportedInstructionError
 from ._static_scan import StaticScanScope, StaticSite
+from ._amd64_division import unsigned_division_block
 from ._amd64_terminals import is_ud2_instruction
 from ._dispatch import recover_block_dispatch
 from ._state import (
@@ -118,6 +119,19 @@ class Lifted:
     site: At
     block: Block
 
+    @property
+    def irsb(self) -> IRSB:
+        block = self.block.vex
+        if not isinstance(block, IRSB):
+            raise UnsupportedInstructionError(f"expected a PyVEX block at {self.site.pc:#x}")
+        return block
+
+
+class PrepareVexBlock(Stage[Lifted, IRSB | None]):
+    def perform(self, engine: Engine, q: Lifted) -> IRSB | None:
+        # Address-based steps must execute the block lifted from the site's exact bytes.
+        return q.irsb if q.site.decoded is not None else None
+
 
 class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
     def perform(self, engine: Engine, q: Lifted) -> InstructionOutcomeFamily:
@@ -126,16 +140,18 @@ class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
         if decoded is not None:
             if decoded.mnemonic in {"rdtsc", "rdtscp"}:
                 raise UnsupportedInstructionError("timestamp counter requires an external clock input")
-            irsb = block.vex
+            irsb = q.irsb
             if (irsb.jumpkind == "Ijk_NoDecode" or irsb.instructions != 1
                     or tuple(irsb.instruction_addresses) != (pc,) or irsb.size != decoded.size):
                 raise UnsupportedInstructionError(f"VEX cannot lift the decoded instruction at {pc:#x}")
-            posts = engine.call(AngrAttempt, AttemptRequest(q.site, irsb=irsb))
-            return normalize_outcomes(pc, decoded.mnemonic, posts)
-        if block.vex.instructions != 1 or len(block.capstone.insns) != 1:
-            raise Amd64AdapterError(f"expected one instruction at {pc:#x}")
-        posts = engine.call(AngrAttempt, AttemptRequest(q.site))
-        return normalize_outcomes(pc, block.capstone.insns[0].mnemonic, posts)
+            mnemonic = decoded.mnemonic
+        else:
+            if block.vex.instructions != 1 or len(block.capstone.insns) != 1:
+                raise Amd64AdapterError(f"expected one instruction at {pc:#x}")
+            mnemonic = block.capstone.insns[0].mnemonic
+        prepared = engine.call(PrepareVexBlock, q)
+        posts = engine.call(AngrAttempt, AttemptRequest(q.site, irsb=prepared))
+        return normalize_outcomes(pc, mnemonic, posts)
 
 
 class Step(RuntimePhase[At, InstructionOutcomeFamily]):
@@ -275,6 +291,19 @@ def exact_ud2(frame: Invocation) -> bool:
     })
 
 
+def unsigned_division(frame: Invocation) -> bool:
+    q = frame.request_for(PrepareVexBlock)
+    if q.site.decoded is not None:
+        return q.site.decoded.mnemonic == "div"
+    return str(q.block.capstone.insns[0].mnemonic) == "div"
+
+
+@Aspect
+def correct_division_fault(engine: Engine, q: Lifted) -> Advice[IRSB | None]:
+    operand, = q.block.capstone.insns[0].operands
+    yield Return(unsigned_division_block(q.irsb, operand.size))
+
+
 def user_hlt(frame: Invocation) -> bool:
     # L0's canonical AMD64 state is explicitly the userspace/CPL3 profile.
     q = frame.request_for(ExecuteLifted)
@@ -315,6 +344,7 @@ def return_hlt_fault(engine: Engine, q: Lifted) -> Advice[InstructionOutcomeFami
 V0_RULES = (
     Rule(ExecuteLifted, exact_ud2, return_ud_fault),
     Rule(ExecuteLifted, user_hlt, return_hlt_fault),
+    Rule(PrepareVexBlock, unsigned_division, correct_division_fault),
     Rule(FreshState, preparing_attempt, resolve_unique_register_offset),
     Rule(SelectVexEngine, under_psadbw, use_psadbw_engine),
     Rule(AngrAttempt, always, publish_attempt_failure),

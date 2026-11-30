@@ -103,21 +103,80 @@ class InstructionOutcomesTest(unittest.TestCase):
             (z3.And(v.bv("rip") == PC, v.bv("rflags_ZF") == 0), PC + 2, {}),
         ])
 
-    def test_division_retains_normal_and_zero_divisor_fault(self) -> None:
-        function, edges, v, ctx = self.extract("f7f1c3", [0, 2])  # DIV ECX
-        eax, edx, ecx = (z3.Extract(31, 0, v.bv(name)) for name in ("rax", "rdx", "rcx"))
-        # EDX=0 excludes quotient overflow, which this provider does not model.
-        # DIV's arithmetic flags are undefined and have no preservation oracle.
-        ignored = frozenset(f"rflags_{name}" for name in ("CF", "PF", "AF", "ZF", "SF", "OF"))
-        numerator = z3.Concat(edx, eax)
-        divisor = z3.ZeroExt(32, ecx)
-        self.check_relation(function, edges, v, ctx, [
-            (z3.And(v.bv("rip") == PC, ecx == 0), "error", {}),
-            (z3.And(v.bv("rip") == PC, ecx != 0), PC + 2, {
-                "rax": z3.ZeroExt(32, z3.Extract(31, 0, z3.UDiv(numerator, divisor))),
-                "rdx": z3.ZeroExt(32, z3.Extract(31, 0, z3.URem(numerator, divisor))),
-            }),
-        ], domain=edx == 0, ignored=ignored)
+    def test_unsigned_division_faults_exactly_when_quotient_does_not_fit_or_divisor_is_zero(self) -> None:
+        for code, width, operand in (
+            ("f6f1", 8, "cl"), ("66f7f1", 16, "cx"), ("f7f1", 32, "ecx"),
+            ("48f7f1", 64, "rcx"), ("f6f4", 8, "ah"),
+            ("f67208", 8, "[rdx + 8]"), ("66f77208", 16, "[rdx + 8]"),
+            ("f77208", 32, "[rdx + 8]"), ("48f77208", 64, "[rdx + 8]"),
+        ):
+            with self.subTest(operand=operand):
+                self.check_unsigned_division(code, width, operand)
+
+    def check_unsigned_division(self, code: str, width: int, operand: str) -> None:
+        size = len(bytes.fromhex(code))
+        _, step, v, ctx = self.extract(code + "c3", [0, size])
+        self.assert_state_contract(v, ctx)
+        rax, rdx = v.bv("rax"), v.bv("rdx")
+        high = z3.Extract(15, 8, rax) if width == 8 else z3.Extract(width - 1, 0, rdx)
+        low = z3.Extract(width - 1, 0, rax)
+        if operand == "[rdx + 8]":
+            data = [v.memory[rdx + 8 + i] for i in reversed(range(width // 8))]
+            divisor = z3.Concat(*data) if len(data) > 1 else data[0]
+        elif operand == "ah":
+            divisor = high
+        else:
+            divisor = z3.Extract(width - 1, 0, v.bv("rcx"))
+
+        # high * 2^width + low < divisor * 2^width exactly when high < divisor.
+        # This also rules out success on divisor zero and on the alias DIV AH.
+        fits = z3.ULT(high, divisor)
+        # Zero extension preserves unsigned div/rem and avoids expensive solver
+        # comparisons between equivalent division circuits of different sizes.
+        arithmetic_width = max(64, 2 * width)
+        dividend = z3.ZeroExt(arithmetic_width - 2 * width, z3.Concat(high, low))
+        extended = z3.ZeroExt(arithmetic_width - width, divisor)
+        quotient = z3.Extract(width - 1, 0, z3.UDiv(dividend, extended))
+        remainder = z3.Extract(width - 1, 0, z3.URem(dividend, extended))
+        writes: dict[str, z3.ExprRef] = {}
+        if width == 8:
+            writes["rax"] = z3.Concat(z3.Extract(63, 16, rax), remainder, quotient)
+        elif width == 16:
+            writes["rax"] = z3.Concat(z3.Extract(63, 16, rax), quotient)
+            writes["rdx"] = z3.Concat(z3.Extract(63, 16, rdx), remainder)
+        else:
+            writes["rax"] = z3.ZeroExt(64 - width, quotient)
+            writes["rdx"] = z3.ZeroExt(64 - width, remainder)
+
+        normal: list[z3.BoolRef] = []
+        faults: list[z3.BoolRef] = []
+        flags = {f"rflags_{name}" for name in ("CF", "PF", "AF", "ZF", "SF", "OF")}
+        source = boolean(expr_to_z3(step.source_guard, v, ctx))
+        for outcome in step.outcomes:
+            guard = z3.And(source, boolean(expr_to_z3(outcome.guard, v, ctx)))
+            fault = outcome.fault_kind is not None
+            if fault:
+                self.assertEqual((outcome.fault_kind, outcome.jumpkind),
+                                 ("integer_division", "Ijk_SigFPE_IntDiv"))
+                faults.append(guard)
+            else:
+                self.assertEqual(outcome.jumpkind, "Ijk_Boring")
+                normal.append(guard)
+            target = PC if fault else PC + size
+            expected = dict(v)
+            if not fault:
+                expected.update(writes)
+                expected["rip"] = z3.BitVecVal(target, 64, ctx)
+            self.assertEqual(outcome.target_value, target)
+            self.assertEqual(set(outcome.updates), set(expected))
+            prove(z3.Implies(guard, z3.And(
+                expr_to_z3(outcome.target, v, ctx) == target,
+                *(expr_to_z3(expr, v, ctx) == expected[name] for name, expr in outcome.updates.items()
+                  if fault or name not in flags),
+            )))
+        at = v.bv("rip") == PC
+        prove(z3.Or(z3.BoolVal(False, ctx), *normal) == z3.And(at, fits))
+        prove(z3.Or(z3.BoolVal(False, ctx), *faults) == z3.And(at, ~fits))
 
     def test_movsb_retains_both_directions_and_exact_memory_store(self) -> None:
         function, edges, v, ctx = self.extract("a4c3", [0, 1])
