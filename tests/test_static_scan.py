@@ -1,9 +1,13 @@
 """Exercise scoped static sites and single-site semantics through load and step."""
+import json
 from hashlib import sha256
 from pathlib import Path
+from typing import cast
 
 import pytest
 import z3
+from ayxg.codec import SCHEMA, loads
+from ayxg.expr import TypedExpr
 from ayxg.z3 import declaration_variables, expr_to_z3
 
 from elf import write_fixture
@@ -119,41 +123,55 @@ def test_no_scan_load_keeps_single_site_step(tmp_path: Path, monkeypatch: pytest
 
 
 @pytest.mark.parametrize("mode", ["address", "scan", "occurrence"])
-def test_step_rcr_rbx_one_transports_lifted_state(tmp_path: Path, mode: str) -> None:
+@pytest.mark.parametrize(("encoding", "destination"), [("48d1db", "rbx"), ("49d1d8", "r8")])
+def test_step_rcr_one_transports_lifted_state(
+    tmp_path: Path, mode: str, encoding: str, destination: str,
+) -> None:
     path = tmp_path / "rcr"
-    write_fixture(path, [("entry", 0, bytes.fromhex("48d1dbc3"))])
+    write_fixture(path, [("entry", 0, bytes.fromhex(encoding + "c3"))])
     api = Equanimity()
     successor = BASE + 3
     if mode == "occurrence":
         image = api.load(LoadRequest(path, exact_symbol_inventory_policy(("entry",))))
         site = api.cfg(image).occurrences[0]
-        assert site.instruction_bytes == "48d1db"
+        assert site.instruction_bytes == encoding
         step = api.step(image, site)
     else:
         scope = StaticScanScope((AddressRange(BASE, successor),)) if mode == "scan" else None
         image = api.load(LoadRequest(path, static_scan=scope))
         step = api.step(image, BASE)
 
-    assert step.address == BASE
+    wire = step.to_data()
+    assert wire["address"] == BASE
     outcome, = step.outcomes
-    assert (outcome.jumpkind, outcome.fault_kind, outcome.target_value) == (
+    wire_outcome, = wire["outcomes"]
+    assert (wire_outcome["jumpkind"], wire_outcome["fault_kind"], wire_outcome["target_value"]) == (
         "Ijk_Boring", None, successor,
     )
+    dag = wire["expression_dag"]
+    roots = cast(list[TypedExpr], loads(json.dumps({
+        "schema": SCHEMA,
+        "expression_dag": dag,
+        "payload": [{"$expr": i} for i in range(len(dag["roots"]))],
+    })))
     ctx = z3.Context()
     v = Symbols(declaration_variables(image.declarations, ctx))
-    prove(expr_to_z3(step.source_guard, v, ctx) == (v.bv("rip") == BASE))
-    prove(boolean(expr_to_z3(outcome.guard, v, ctx)))
-    prove(expr_to_z3(outcome.target, v, ctx) == successor)
-    rbx, cf = v.bv("rbx"), v.bv("rflags_CF")
+
+    def decode(root: int) -> z3.ExprRef:
+        return expr_to_z3(roots[root], v, ctx)
+
+    prove(decode(wire["source_guard"]) == (v.bv("rip") == BASE))
+    prove(boolean(decode(wire_outcome["guard"])))
+    prove(decode(wire_outcome["target"]) == successor)
+    operand, cf = v.bv(destination), v.bv("rflags_CF")
     expected = dict(v)
+    expected[destination] = z3.Concat(cf, z3.Extract(63, 1, operand))
     expected.update(
-        rbx=z3.Concat(cf, z3.Extract(63, 1, rbx)),
-        rflags_CF=z3.Extract(0, 0, rbx),
-        rflags_OF=z3.If(cf == z3.Extract(63, 63, rbx),
+        rflags_CF=z3.Extract(0, 0, operand),
+        rflags_OF=z3.If(cf == z3.Extract(63, 63, operand),
                        z3.BitVecVal(0, 1, ctx), z3.BitVecVal(1, 1, ctx)),
         rip=z3.BitVecVal(successor, 64, ctx),
     )
     assert set(outcome.updates) == set(expected)
-    for name, expression in outcome.updates.items():
-        prove(expr_to_z3(expression, v, ctx) == expected[name])
-    assert step.to_data()["expression_dag"]["encoding"] == "typed-expr-roots-dag-v1"
+    for declaration, root in zip(image.declarations, wire_outcome["updates"], strict=True):
+        prove(decode(root) == expected[declaration.name])

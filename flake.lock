@@ -13,17 +13,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1795975950,
-        "narHash": "sha256-eg4nLbZd1tHWf7iUfIpZAj/+x7ZM5/gOluIqc1ElJbg=",
+        "lastModified": 1796010210,
+        "narHash": "sha256-HwdCaF8yTYerhZGH0JqXvxbnPpjpZukX+rlXbWmA1Ls=",
         "owner": "heartpunk",
         "repo": "ayxg",
-        "rev": "c336c6852fa41de093fe82ded7b11067f28f28d2",
+        "rev": "7a766517f5fbcbc486f09b0d610f0dc6919feff5",
         "type": "github"
       },
       "original": {
         "owner": "heartpunk",
         "repo": "ayxg",
-        "rev": "c336c6852fa41de093fe82ded7b11067f28f28d2",
+        "rev": "7a766517f5fbcbc486f09b0d610f0dc6919feff5",
         "type": "github"
       }
     },
