@@ -10,6 +10,7 @@ from types import MappingProxyType
 from weakref import WeakKeyDictionary
 
 import angr
+import z3
 from ayxg.expr import Declaration, TermSort, TypedExpr
 from ayxg.z3 import expr_from_z3, typed_conversion_cache
 
@@ -83,11 +84,16 @@ def _catalog(pinned: PinnedBinary, graph: Graph) -> Catalog:
     return Catalog(graph, tuple(occurrences))
 
 
-def _result(family: InstructionOutcomeFamily, declarations: tuple[Declaration, ...]) -> StepResult:
+def _result(family: InstructionOutcomeFamily, declarations: tuple[Declaration, ...],
+            *, simplify_updates: bool) -> StepResult:
     with typed_conversion_cache():
         outcomes = []
         for item in family.outcomes:
-            updates = {d.name: (expr_from_z3(item.updates[d.name]) if d.name in item.updates
+            changed = item.updates
+            if simplify_updates:
+                # Fold the constant-count rotate before AYXG's typed conversion.
+                changed = {name: z3.simplify(value) for name, value in changed.items()}
+            updates = {d.name: (expr_from_z3(changed[d.name]) if d.name in changed
                                  else TypedExpr.var(d.name, d.sort)) for d in declarations}
             outcomes.append(Outcome(item.outcome_id, expr_from_z3(item.guard), MappingProxyType(updates),
                                     expr_from_z3(item.target), item.target_value, item.jumpkind,
@@ -184,10 +190,12 @@ class Equanimity:
                 except (angr.errors.UnsupportedIROpError, angr.errors.UnsupportedCCallError,
                         angr.errors.UnsupportedDirtyError, angr.errors.SimIRSBNoDecodeError) as exc:
                     raise UnsupportedInstructionError(str(exc)) from exc
+                simplify_updates = decoded.instruction_bytes == b"\x48\xd1\xdb"  # rcr rbx, 1
             else:
                 self._discover(session)
                 assert session.sites is not None
                 if type(site) is not Occurrence or session.sites.get(site.static_occurrence_id) != site:
                     raise ValueError("occurrence differs from the checked inventory")
                 family = self._engine.call(Step, At(session.project, site.canonical_address))
-            return _result(family, image.declarations)
+                simplify_updates = site.instruction_bytes == "48d1db"
+            return _result(family, image.declarations, simplify_updates=simplify_updates)

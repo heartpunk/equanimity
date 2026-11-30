@@ -7,7 +7,8 @@ import z3
 from ayxg.z3 import declaration_variables, expr_to_z3
 
 from elf import write_fixture
-from equanimity import AddressRange, Equanimity, LoadRequest, StaticScanScope, UnsupportedInstructionError
+from equanimity import (AddressRange, Equanimity, LoadRequest, StaticScanScope,
+                        UnsupportedInstructionError, exact_symbol_inventory_policy)
 from equanimity import _static_scan
 from test_interface import Symbols, boolean, prove
 
@@ -115,3 +116,44 @@ def test_no_scan_load_keeps_single_site_step(tmp_path: Path, monkeypatch: pytest
     assert api.step(image, BASE).outcomes[0].target_value == BASE + 1
     with pytest.raises(ValueError, match="one executable image segment"):
         api.load(LoadRequest(path, static_scan=StaticScanScope((AddressRange(BASE, BASE + 3),))))
+
+
+@pytest.mark.parametrize("mode", ["address", "scan", "occurrence"])
+def test_step_rcr_rbx_one_transports_lifted_state(tmp_path: Path, mode: str) -> None:
+    path = tmp_path / "rcr"
+    write_fixture(path, [("entry", 0, bytes.fromhex("48d1dbc3"))])
+    api = Equanimity()
+    successor = BASE + 3
+    if mode == "occurrence":
+        image = api.load(LoadRequest(path, exact_symbol_inventory_policy(("entry",))))
+        site = api.cfg(image).occurrences[0]
+        assert site.instruction_bytes == "48d1db"
+        step = api.step(image, site)
+    else:
+        scope = StaticScanScope((AddressRange(BASE, successor),)) if mode == "scan" else None
+        image = api.load(LoadRequest(path, static_scan=scope))
+        step = api.step(image, BASE)
+
+    assert step.address == BASE
+    outcome, = step.outcomes
+    assert (outcome.jumpkind, outcome.fault_kind, outcome.target_value) == (
+        "Ijk_Boring", None, successor,
+    )
+    ctx = z3.Context()
+    v = Symbols(declaration_variables(image.declarations, ctx))
+    prove(expr_to_z3(step.source_guard, v, ctx) == (v.bv("rip") == BASE))
+    prove(boolean(expr_to_z3(outcome.guard, v, ctx)))
+    prove(expr_to_z3(outcome.target, v, ctx) == successor)
+    rbx, cf = v.bv("rbx"), v.bv("rflags_CF")
+    expected = dict(v)
+    expected.update(
+        rbx=z3.Concat(cf, z3.Extract(63, 1, rbx)),
+        rflags_CF=z3.Extract(0, 0, rbx),
+        rflags_OF=z3.If(cf == z3.Extract(63, 63, rbx),
+                       z3.BitVecVal(0, 1, ctx), z3.BitVecVal(1, 1, ctx)),
+        rip=z3.BitVecVal(successor, 64, ctx),
+    )
+    assert set(outcome.updates) == set(expected)
+    for name, expression in outcome.updates.items():
+        prove(expr_to_z3(expression, v, ctx) == expected[name])
+    assert step.to_data()["expression_dag"]["encoding"] == "typed-expr-roots-dag-v1"
