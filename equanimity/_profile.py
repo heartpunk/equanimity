@@ -4,27 +4,39 @@ from collections.abc import Generator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import cast
-from angr.state_plugins.inspect import EventType
 
 import angr as _angr
 import z3
-from aspectlib import Aspect, Proceed, Return
-
 from angr.block import Block
+from angr.state_plugins.inspect import EventType
+from aspectlib import Aspect, Proceed, Return
 from pyvex import IRSB
-from .stages import Engine, Invocation, RuntimePhase, Stage, Rule
-from ._loaded_image import load_object_set
-from ._errors import UnsupportedInstructionError
-from ._static_scan import StaticScanScope, StaticSite
+
 from ._amd64_division import unsigned_division_block
 from ._amd64_fprem import fprem_outcomes
 from ._amd64_terminals import is_ud2_instruction
+from ._errors import UnsupportedInstructionError
+from ._loaded_image import load_object_set
 from ._state import (
-    AMD64State, AMD64_LAYOUT, LTS_EXTRACTION_CONTEXT, InstructionOutcome,
-    InstructionOutcomeFamily, _PclmulEngine, _PsadbwEngine, _SELECTOR_DOMAINS, _SelectorSplitRequired,
-    _concretize_unique_register_read_offset, _u64, angr_successors_checked,
-    fresh_instruction_state, normalize_outcomes, source_rip_guard,
+    _SELECTOR_DOMAINS,
+    AMD64_LAYOUT,
+    LTS_EXTRACTION_CONTEXT,
+    AMD64State,
+    InstructionOutcome,
+    InstructionOutcomeFamily,
+    _concretize_unique_register_read_offset,
+    _PclmulEngine,
+    _PsadbwEngine,
+    _SelectorSplitRequired,
+    _u64,
+    angr_successors_checked,
+    fresh_instruction_state,
+    normalize_outcomes,
+    source_rip_guard,
 )
+from ._static_scan import StaticScanScope, StaticSite
+from .stages import Engine, Invocation, Rule, RuntimePhase, Stage
+
 
 @dataclass(frozen=True)
 class LoadRequest:
@@ -141,7 +153,8 @@ type Advice[R] = Generator[type[Proceed] | Return[R], R, None]
 def publish_attempt_failure(engine: Engine, q: AttemptRequest) -> Advice[tuple[AMD64State, ...]]:
     try:
         yield Proceed
-    except Exception as error:
+    # Give recovery rules the failure; AttemptFailed re-raises it by default.
+    except Exception as error:  # noqa: BLE001
         posts = engine.call(AttemptFailed, FailedAttempt(q, error))
         yield Return(posts)
 

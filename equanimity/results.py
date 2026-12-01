@@ -1,6 +1,7 @@
 """Backend-independent simultaneous instruction relations."""
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Mapping, TypedDict, cast
+from typing import TypedDict, cast
 
 from ayxg.codec import typed_expr_roots_dag
 from ayxg.expr import TypedExpr
