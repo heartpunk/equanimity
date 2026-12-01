@@ -27,8 +27,8 @@
       },
       "original": {
         "owner": "heartpunk",
+        "ref": "main",
         "repo": "ayxg",
-        "rev": "e2c4f6f2fe76fde042dd514e5b8960cb027ed9ff",
         "type": "github"
       }
     },
@@ -119,8 +119,8 @@
       },
       "original": {
         "owner": "heartpunk",
+        "ref": "main",
         "repo": "ifrl",
-        "rev": "c1cea549de71e22eb6231361bd532ee004996ac3",
         "type": "github"
       }
     },
