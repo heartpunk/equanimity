@@ -5,9 +5,9 @@
     extra-trusted-public-keys = [ "ifrl.cachix.org-1:CUs05oz05D/PBvVUZickmMvIrjHPI88Y83+kAG7e8qE=" ];
   };
   inputs = {
-    ifrl.url = "github:heartpunk/ifrl/e9ae63cdc6972346f0c145e4c70724e01017462e";
+    ifrl.url = "github:heartpunk/ifrl/57aec6a76653d65a8ed8c3ef67a7551950e2fc01";
     ayxg = {
-      url = "github:heartpunk/ayxg/7a766517f5fbcbc486f09b0d610f0dc6919feff5";
+      url = "github:heartpunk/ayxg/f1a79439b1c8467c126bb0eded94c03d7c9c2d7f";
       inputs.ifrl.follows = "ifrl";
     };
     nixpkgs.follows = "ifrl/nixpkgs";
