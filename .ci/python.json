@@ -1,0 +1,5 @@
+{
+  "sources": ["equanimity"],
+  "pythonpath": [".", "tests"],
+  "tests": [["-m", "pytest", "-p", "no:cacheprovider", "-q", "tests", "tests/smoke.py"]]
+}
