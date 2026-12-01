@@ -151,10 +151,10 @@ def test_indirect_transfer_at_explicit_address(tmp_path: Path) -> None:
 
 
 def test_unmodeled_step_leaves_next_instruction_available(tmp_path: Path) -> None:
-    binary = tmp_path / "fprem"
-    write_fixture(binary, [("_fixture", 0, bytes.fromhex("d9f890"))])
+    binary = tmp_path / "fprem1"
+    write_fixture(binary, [("_fixture", 0, bytes.fromhex("d9f590"))])
     api = Equanimity()
     image = api.load(LoadRequest(binary))
-    with pytest.raises(UnsupportedInstructionError, match="Iop_PRemF64"):
+    with pytest.raises(UnsupportedInstructionError, match="Iop_PRem1F64"):
         api.step(image, 0x401000)
     assert api.step(image, 0x401002).outcomes
