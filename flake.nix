@@ -19,6 +19,7 @@
         python = ifrl.packages.${system}.angr-python;
         aspectlib = pkgs.python312Packages.aspectlib;
       in {
+        lean = ayxg.devShells.${system}.ci;
         default = pkgs.mkShell {
           packages = [ python pkgs.jdk21_headless pkgs.bazel_9 pkgs.ruff ];
           IFRL_ANGR_ENVIRONMENT = "${python}";

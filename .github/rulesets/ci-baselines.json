@@ -18,6 +18,10 @@
           {
             "context": "baselines / python / python",
             "integration_id": 15368
+          },
+          {
+            "context": "baselines / lean / lean",
+            "integration_id": 15368
           }
         ]
       }
