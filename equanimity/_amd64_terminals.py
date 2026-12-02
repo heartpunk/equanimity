@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from typing import TypedDict
-from ._records import Instruction
 
 
 class Encoding(TypedDict):
@@ -19,22 +18,4 @@ def is_ud2_instruction(instruction: Encoding) -> bool:
         instruction.get("mnemonic", "").lower() == "ud2"
         and instruction.get("bytes", "").lower() == "0f0b"
         and instruction.get("size") == 2
-    )
-
-
-def is_ud2_no_decode_terminal(
-    jumpkind: str | None,
-    instructions: list[Instruction],
-    *,
-    block_end: int,
-    has_zero_length_imark: bool,
-) -> bool:
-    """Recognize only a fully decoded NoDecode block ending in exact UD2."""
-
-    if jumpkind != "Ijk_NoDecode" or has_zero_length_imark or not instructions:
-        return False
-    terminal = instructions[-1]
-    return (
-        is_ud2_instruction(terminal)
-        and terminal["address"] + terminal["size"] == block_end
     )

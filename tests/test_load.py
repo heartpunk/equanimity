@@ -9,11 +9,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from equanimity import Equanimity, LoadRequest, exact_symbol_inventory_policy
+from equanimity import Equanimity, LoadRequest
 
 
 def load(path: Path, specification: Path | None=None) -> LoadedImage:
-    snapshot = Equanimity().load(LoadRequest(path, exact_symbol_inventory_policy(("fixture",)), specification)).loaded_image
+    snapshot = Equanimity().load(LoadRequest(path, specification)).loaded_image
     assert snapshot is not None
     return snapshot
 
@@ -193,6 +193,76 @@ class LoadedImageSemantics(unittest.TestCase):
                     self.check_masks(damaged, base, expected)
                 rejected_masks += 1
             self.assertEqual(rejected_masks, 2, "all mask corruption controls ran")
+
+    def test_public_function_symbol_annotations(self) -> None:
+        from elf import write_fixture
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "symbols"
+            write_fixture(path, [("zed", 0, b"\x90\xc3"), ("alpha", 0, b"\x90\xc3"),
+                                 ("short", 0, b"\x90"), ("zero", 1, b"")])
+            image = Equanimity().load(LoadRequest(path))
+            obj, = image.loaded_image["objects"]
+            self.assertEqual(obj["function_symbols"], [
+                {"offset": 0x1000, "size": 1, "names": ["short"]},
+                {"offset": 0x1000, "size": 2, "names": ["alpha", "zed"]},
+                {"offset": 0x1001, "size": 0, "names": ["zero"]},
+            ])
+
+    def test_function_symbols_use_loader_symbols_and_filter_imports(self) -> None:
+        from types import SimpleNamespace
+        from typing import cast
+        from cle.backends.backend import Backend
+        from equanimity._loaded_image import function_symbols
+
+        def symbol(name: str, address: int, size: int, *, imported: bool = False,
+                   kind: str = "TYPE_FUNCTION") -> SimpleNamespace:
+            return SimpleNamespace(name=name, rebased_addr=address, size=size,
+                                   is_import=imported, type=SimpleNamespace(name=kind))
+
+        obj = cast(Backend, SimpleNamespace(mapped_base=0x500000, symbols=[
+            symbol("loader_recovered", 0x501004, 0), symbol("z", 0x501000, 3),
+            symbol("a", 0x501000, 3), symbol("z", 0x501000, 3),
+            symbol("overlap", 0x501001, 4), symbol("imported", 0x501000, 3, imported=True),
+            symbol("data", 0x501000, 3, kind="TYPE_OBJECT"), symbol("", 0x501000, 3),
+            symbol("invalid", 0x501000, -1),
+        ]))
+        self.assertEqual(function_symbols(obj), [
+            {"offset": 0x1000, "size": 3, "names": ["a", "z"]},
+            {"offset": 0x1001, "size": 4, "names": ["overlap"]},
+            {"offset": 0x1004, "size": 0, "names": ["loader_recovered"]},
+        ])
+
+    def test_explicit_artifact_hash(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "image.so"
+            elf_fixture(path)
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            Equanimity().load(LoadRequest(path, sha256=digest))
+            with self.assertRaisesRegex(ValueError, "artifact hash mismatch"):
+                Equanimity().load(LoadRequest(path, sha256="0" * 64))
+
+    def test_changed_artifact_is_rejected(self) -> None:
+        from unittest.mock import patch
+        from equanimity._profile import Load
+        from equanimity.stages import Engine
+        import angr
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "image.so"
+            elf_fixture(path)
+            original = Load.perform
+
+            def replace_after_load(stage: Load, engine: Engine, request: LoadRequest) -> angr.Project:
+                project = original(stage, engine, request)
+                data = bytearray(path.read_bytes())
+                data[0x200] = 0x90
+                path.write_bytes(data)
+                return project
+
+            with patch.object(Load, "perform", replace_after_load):
+                with self.assertRaisesRegex(ValueError, "artifact changed while loading"):
+                    Equanimity().load(LoadRequest(path))
 
     def test_exact_objects_and_hash_rejection(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

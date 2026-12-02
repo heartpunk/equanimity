@@ -17,5 +17,6 @@ Read directly with GNU objdump 2.46 on 2026-11-13, using `-d
 
 QEMU is distributed under GPL-2.0; see https://www.qemu.org/docs/master/about/license.html.
 This small extracted regression preserves the original code and data rather
-than substituting a synthetic dispatch sequence. The test reconstructs only
-the code/table slice, not the complete function or executable.
+than substituting a synthetic dispatch sequence. The L0 test loads the code
+slice at its recorded address and steps its final indirect jump. The table
+entries document the original dispatch site.

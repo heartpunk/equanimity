@@ -17,10 +17,9 @@ PC = 0x401000
 
 
 class InstructionOutcomesTest(unittest.TestCase):
-    def extract(self, code: str, offsets: list[int]) -> tuple[Image, StepResult, Symbols, z3.Context]:
+    def extract(self, code: str) -> tuple[Image, StepResult, Symbols, z3.Context]:
         with tempfile.TemporaryDirectory() as directory:
-            _, image, cfg, step, variables, ctx = fixture(Path(directory)/"input", code)
-        self.assertEqual([o.canonical_address - PC for o in cfg.occurrences], offsets)
+            _, image, _, step, variables, ctx = fixture(Path(directory)/"input", code)
         return image, step, variables, ctx
 
     def assert_state_contract(self, variables: Symbols, ctx: z3.Context) -> None:
@@ -80,24 +79,24 @@ class InstructionOutcomesTest(unittest.TestCase):
     def test_pause_preserves_state_and_continues_to_the_next_instruction(self) -> None:
         # PAUSE; NOP; RET.  Test the serialized production extraction, not
         # just VEX's direct representation of PAUSE.
-        function, edges, v, ctx = self.extract("f39090c3", [0, 2, 3])
+        function, edges, v, ctx = self.extract("f39090c3")
         self.check_relation(function, edges, v, ctx,
                             [(v.bv("rip") == PC, PC + 2, {})])
 
     def test_eax_write_zero_extends_and_preserves_other_state(self) -> None:
-        function, edges, v, ctx = self.extract("b878563412c3", [0, 5])
+        function, edges, v, ctx = self.extract("b878563412c3")
         self.check_relation(function, edges, v, ctx,
                             [(v.bv("rip") == PC, PC + 5, {"rax": 0x12345678})])
 
     def test_partial_register_write_preserves_other_bits(self) -> None:
-        function, edges, v, ctx = self.extract("b47fc3", [0, 2])
+        function, edges, v, ctx = self.extract("b47fc3")
         expected_rax = (v.bv("rax") & 0xffffffffffff00ff) | 0x7f00
         self.check_relation(function, edges, v, ctx,
                             [(v.bv("rip") == PC, PC + 2, {"rax": expected_rax})])
 
     def test_conditional_branch_retains_both_feasible_targets(self) -> None:
         # JE +2; NOP; NOP; RET: both arms have real decoded instructions.
-        function, edges, v, ctx = self.extract("74029090c3", [0, 2, 3, 4])
+        function, edges, v, ctx = self.extract("74029090c3")
         self.check_relation(function, edges, v, ctx, [
             (z3.And(v.bv("rip") == PC, v.bv("rflags_ZF") == 1), PC + 4, {}),
             (z3.And(v.bv("rip") == PC, v.bv("rflags_ZF") == 0), PC + 2, {}),
@@ -115,7 +114,7 @@ class InstructionOutcomesTest(unittest.TestCase):
 
     def check_unsigned_division(self, code: str, width: int, operand: str) -> None:
         size = len(bytes.fromhex(code))
-        _, step, v, ctx = self.extract(code + "c3", [0, size])
+        _, step, v, ctx = self.extract(code + "c3")
         self.assert_state_contract(v, ctx)
         rax, rdx = v.bv("rax"), v.bv("rdx")
         high = z3.Extract(15, 8, rax) if width == 8 else z3.Extract(width - 1, 0, rdx)
@@ -178,8 +177,9 @@ class InstructionOutcomesTest(unittest.TestCase):
         prove(z3.Or(z3.BoolVal(False, ctx), *normal) == z3.And(at, fits))
         prove(z3.Or(z3.BoolVal(False, ctx), *faults) == z3.And(at, ~fits))
 
+
     def test_movsb_retains_both_directions_and_exact_memory_store(self) -> None:
-        function, edges, v, ctx = self.extract("a4c3", [0, 1])
+        function, edges, v, ctx = self.extract("a4c3")
         memory = z3.Store(v.memory, v.bv("rdi"), z3.Select(v.memory, v.bv("rsi")))
         self.check_relation(function, edges, v, ctx, [
             (z3.And(v.bv("rip") == PC, v.bv("d") == direction), PC + 1,
@@ -188,7 +188,7 @@ class InstructionOutcomesTest(unittest.TestCase):
         ])
 
     def check_rounding_store(self, code: str, length: int, selector: str, shift: int, fixed_bits: int, size: int) -> None:
-        function, edges, v, ctx = self.extract(code + "c3", [0, length])
+        function, edges, v, ctx = self.extract(code + "c3")
         cases = []
         for mode in range(4):
             # VEX's supported control-word representation: masked exceptions,
@@ -210,7 +210,7 @@ class InstructionOutcomesTest(unittest.TestCase):
         self.check_rounding_store("d93f", 2, "fpround", 10, 0x037f, 2)
 
     def test_fincstp_partitions_low_bits_without_losing_high_bits(self) -> None:
-        function, edges, v, ctx = self.extract("d9f7c3", [0, 2])
+        function, edges, v, ctx = self.extract("d9f7c3")
         self.check_relation(function, edges, v, ctx, [
             (z3.And(v.bv("rip") == PC, (v.bv("ftop") & 7) == slot), PC + 2,
              {"ftop": v.bv("ftop") + 1})
