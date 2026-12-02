@@ -11,6 +11,7 @@ from ayxg.z3 import expr_to_z3
 from collections.abc import Collection, Mapping, Sequence
 from ayxg.expr import TypedExpr
 from equanimity import Image, StepResult
+from equanimity._architecture import ArchitectureLayout, NORMALIZED_AMD64_FLAGS
 from test_interface import Symbols, boolean, fixture, prove
 
 PC = 0x401000
@@ -93,6 +94,38 @@ class InstructionOutcomesTest(unittest.TestCase):
         expected_rax = (v.bv("rax") & 0xffffffffffff00ff) | 0x7f00
         self.check_relation(function, edges, v, ctx,
                             [(v.bv("rip") == PC, PC + 2, {"rax": expected_rax})])
+
+    def test_exported_register_views_match_backing_storage(self) -> None:
+        image, _, variables, _ = self.extract("90")
+        layout = ArchitectureLayout.from_data(image.architecture)
+        storage = {item.name for item in layout.storage}
+        flags = {f"rflags_{name}" for name in ("CF", "ZF", "SF", "OF", "PF", "AF")}
+        self.assertEqual(set(variables), (storage - NORMALIZED_AMD64_FLAGS) | flags | {"mem"})
+        for view in layout.views:
+            self.assertGreaterEqual(view.byte_offset, 0)
+            self.assertLessEqual(view.byte_offset + view.size_bytes, layout.register(view.storage_name).size_bytes)
+        for alias, backing, offset, size in (("eax", "rax", 0, 4), ("ah", "rax", 1, 1), ("pc", "rip", 0, 8)):
+            view = layout.view(alias)
+            self.assertEqual((view.storage_name, view.byte_offset, view.size_bytes), (backing, offset, size))
+        self.assertEqual(ArchitectureLayout.from_data(layout.to_data()), layout)
+
+    def test_legacy_pxor_preserves_upper_vector_lanes(self) -> None:
+        image, step, v, ctx = self.extract("660fefc0")
+        backing = ArchitectureLayout.from_data(image.architecture).view("xmm0").storage_name
+        old = v.bv(backing)
+        result = z3.Concat(z3.Extract(old.size() - 1, 128, old), z3.BitVecVal(0, 128, ctx))
+        self.check_relation(image, step, v, ctx, [(v.bv("rip") == PC, PC + 4, {backing: result})])
+
+    def test_segment_base_loads(self) -> None:
+        for prefix, segment in (("64", "fs"), ("65", "gs")):
+            with self.subTest(segment=segment):
+                image, step, v, ctx = self.extract(prefix + "488b042500000000")
+                result = z3.Concat(*(v.memory[v.bv(segment) + i] for i in reversed(range(8))))
+                self.check_relation(image, step, v, ctx, [(v.bv("rip") == PC, PC + 9, {"rax": result})])
+
+    def test_clc_changes_only_carry(self) -> None:
+        image, step, v, ctx = self.extract("f8")
+        self.check_relation(image, step, v, ctx, [(v.bv("rip") == PC, PC + 1, {"rflags_CF": 0})])
 
     def test_conditional_branch_retains_both_feasible_targets(self) -> None:
         # JE +2; NOP; NOP; RET: both arms have real decoded instructions.
