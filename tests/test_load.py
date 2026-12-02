@@ -310,3 +310,41 @@ class LoadedImageSemantics(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_relocation_provider_write_extents() -> None:
+    from types import SimpleNamespace
+    from typing import cast
+    import pytest
+    from cle.backends.backend import Backend
+    from cle.backends.symbol import Symbol
+    from cle.backends.elf.relocation.amd64 import R_X86_64_64, R_X86_64_COPY, R_X86_64_PC32
+    from cle.backends.elf.relocation.generic import GenericTLSDescriptorReloc
+    from cle.backends.relocation import Relocation
+    from equanimity._loaded_image import relocation_write_size
+
+    owner = cast(Backend, SimpleNamespace(arch=SimpleNamespace(bytes=8), imports={}))
+    def symbol(size: object) -> Symbol:
+        return cast(Symbol, SimpleNamespace(name="copy", size=size, is_import=False))
+
+    destination = symbol(24)
+    assert relocation_write_size(R_X86_64_PC32(owner, destination, 0, addend=0)) == 4
+    assert relocation_write_size(R_X86_64_64(owner, destination, 0, addend=0)) == 8
+    assert relocation_write_size(GenericTLSDescriptorReloc(owner, destination, 0, addend=0)) == 16
+    copy = R_X86_64_COPY(owner, destination, 0, addend=0)
+    for source in (None, symbol(24), symbol(0)):
+        copy.resolvedby = source
+        assert relocation_write_size(copy) == 24
+    copy.resolvedby = symbol(16)
+    with pytest.raises(ValueError, match="size mismatch"):
+        relocation_write_size(copy)
+    for size in (None, 0, -1, True, "24"):
+        with pytest.raises(ValueError, match="positive extent"):
+            relocation_write_size(R_X86_64_COPY(owner, symbol(size), 0, addend=0))
+
+    class UnknownRelocation(Relocation):
+        def relocate(self) -> bool:
+            return True
+
+    with pytest.raises(ValueError, match="unsupported relocation write extent"):
+        relocation_write_size(UnknownRelocation(owner, destination, 0))
