@@ -66,6 +66,17 @@ def test_scan_preserves_identity_and_does_not_claim_vex_support(tmp_path: Path) 
     assert api.step(image, ud2.address).outcomes[0].fault_kind == "invalid_opcode"
 
 
+def test_step_rejects_unmodeled_port_input(tmp_path: Path) -> None:
+    path = tmp_path / "port-input"
+    write_fixture(path, [("entry", 0, bytes.fromhex("90ec90"))])  # NOP; IN AL, DX; NOP
+    api = Equanimity()
+    image = api.load(LoadRequest(path))
+
+    with pytest.raises(UnsupportedInstructionError, match="port input"):
+        api.step(image, BASE + 1)
+    assert api.step(image, BASE + 2).outcomes[0].target_value == BASE + 3
+
+
 def test_scan_steps_unsigned_division_at_selected_address(tmp_path: Path) -> None:
     path = tmp_path / "div"
     # DIV EBX; DIV ECX; RET. Only the second instruction is in scope.
