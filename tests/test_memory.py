@@ -111,3 +111,33 @@ def test_open_call_stack_return_and_target(tmp_path: Path, code: str) -> None:
         ret, = api.step(image, following).outcomes
         prove(decode(ret.target) == word(v.memory, v.bv("rsp"), 8))
         prove(decode(ret.updates["rsp"]) == v.bv("rsp")+8)
+
+
+def test_nested_symbolic_read_observes_overlapping_stores(tmp_path: Path) -> None:
+    from angr import claripy
+    from archinfo import Endness
+    from elf import write_fixture
+    from equanimity._loaded_image import load_object_set
+    from equanimity._state import (
+        _globals, _resolve_memory_reads, canonical_memory, canonical_register,
+        claripy_to_z3, fresh_instruction_state,
+    )
+    path = tmp_path / "image"
+    write_fixture(path, [("entry", 0, b"\x90")])
+    state = fresh_instruction_state(load_object_set(path), 0x401000)
+    p = claripy.BVS("rdi", 64, explicit_name=True)
+    q = claripy.BVS("rsi", 64, explicit_name=True)
+    before = state.memory.load(p, 2, endness=Endness.LE)
+    state.memory.store(p, claripy.BVV(0xDE42A713, 32), size=4, endness=Endness.LE)
+    state.memory.store(p + 1, claripy.BVV(0xBC81, 16), size=2, endness=Endness.LE)
+    after = state.memory.load(q, 4, endness=Endness.LE)
+    nested = state.memory.load(before.zero_extend(48), 1)
+
+    reads = _globals(state)["_eq_memory_reads"]
+    memory = canonical_memory()
+    a, b = canonical_register("rdi"), canonical_register("rsi")
+    old = word(memory, a, 2)
+    expected = store(memory, a, z3.BitVecVal(0xDEBC8113, 32, ctx=a.ctx), 4)
+    prove(_resolve_memory_reads(claripy_to_z3(before), reads) == old)
+    prove(_resolve_memory_reads(claripy_to_z3(after), reads) == word(expected, b, 4))
+    prove(_resolve_memory_reads(claripy_to_z3(nested), reads) == expected[z3.ZeroExt(48, old)])
