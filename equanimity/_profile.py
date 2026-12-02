@@ -150,6 +150,8 @@ class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
             if block.vex.instructions != 1 or len(block.capstone.insns) != 1:
                 raise Amd64AdapterError(f"expected one instruction at {pc:#x}")
             mnemonic = block.capstone.insns[0].mnemonic
+        if mnemonic == "in":
+            raise UnsupportedInstructionError("port input requires a device value and I/O permissions")
         prepared = engine.call(PrepareVexBlock, q)
         posts = engine.call(AngrAttempt, AttemptRequest(q.site, irsb=prepared))
         return normalize_outcomes(pc, mnemonic, posts)
