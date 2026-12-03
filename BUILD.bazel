@@ -7,12 +7,10 @@ py_test(
     deps = ["@equanimity_runtime//:extras"],
 )
 
-load("@rules_python//python:defs.bzl", "py_library")
 
-py_library(
+alias(
     name = "equanimity",
-    srcs = glob(["equanimity/**/*.py"], allow_empty = True),
-    deps = ["@equanimity_runtime//:extras"],
+    actual = "//equanimity",
     visibility = ["//visibility:public"],
 )
 
@@ -27,7 +25,7 @@ py_test(
 
 filegroup(
     name = "checked_python",
-    srcs = glob(["**/*.py"], exclude = ["bazel-*/**"]),
+    srcs = glob(["**/*.py"], exclude = ["bazel-*/**"]) + ["//equanimity:python_sources"],
 )
 
 py_test(

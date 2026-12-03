@@ -1,0 +1,14 @@
+load("@rules_python//python:defs.bzl", "py_library")
+
+filegroup(
+    name = "python_sources",
+    srcs = glob(["**/*.py"], allow_empty = True),
+    visibility = ["//:__pkg__"],
+)
+
+py_library(
+    name = "equanimity",
+    srcs = [":python_sources"],
+    deps = ["@equanimity_runtime//:extras"],
+    visibility = ["//visibility:public"],
+)
