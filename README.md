@@ -16,7 +16,13 @@ nix develop .#angr-bazel --command bazel test --config=angr //:smoke //:conforma
 
 The launcher reads an image and prints the step relation as JSON. Pass a linked
 virtual address, such as `0x401000`. On macOS or for comparison with the Nix
-angr build, use `nix develop .#stock --command bazel run //:load-step -- IMAGE ADDRESS`.
+angr build, use the stock shell with a separate Bazel output directory for this
+checkout. This keeps Bazel's configuration for the two runtimes independent.
+
+```sh
+nix develop .#stock --command bazel --output_base=/absolute/path/to/stock-output run //:load-step -- IMAGE ADDRESS
+```
+
 The default Nix shell also uses the stock runtime so direct Python callers can
 continue to import Equanimity.
 
