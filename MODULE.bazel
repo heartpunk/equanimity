@@ -1,6 +1,21 @@
 module(name = "equanimity", version = "0.1.0")
-bazel_dep(name = "rules_python", version = "1.7.0")
+
+bazel_dep(name = "rules_python", version = "2.5.1")
+bazel_dep(name = "ifrl", version = "0.1.0")
+git_override(
+    module_name = "ifrl",
+    commit = "e10a0b57a5d5b636c221bb5b912dc1d37839e2f8",
+    remote = "https://github.com/heartpunk/ifrl.git",
+)
 
 runtime = use_repo_rule("//:runtime.bzl", "runtime_repository")
-runtime(name = "equanimity_runtime")
+
+runtime(
+    name = "equanimity_runtime",
+    bazel_angr = "@ifrl//bazel/angr:python",
+)
+
 register_toolchains("@equanimity_runtime//:toolchain")
+
+angr_rust = use_extension("@ifrl//bazel/angr/rust:repositories.bzl", "angr_rust_repositories")
+use_repo(angr_rust, "ifrl_angr_rust")

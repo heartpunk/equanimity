@@ -1,12 +1,20 @@
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+
+py_binary(
+    name = "load-step",
+    srcs = ["tools/load_step.py"],
+    legacy_create_init = False,
+    main = "tools/load_step.py",
+    deps = [":equanimity"],
+)
 
 py_test(
     name = "smoke",
     srcs = ["tests/smoke.py"],
+    legacy_create_init = False,
     main = "tests/smoke.py",
     deps = ["@equanimity_runtime//:extras"],
 )
-
 
 alias(
     name = "equanimity",
@@ -16,10 +24,14 @@ alias(
 
 py_test(
     name = "conformance",
-    srcs = glob(["tests/*.py"], exclude = ["tests/smoke.py"]),
-    main = "tests/check.py",
+    srcs = glob(
+        ["tests/*.py"],
+        exclude = ["tests/smoke.py"],
+    ),
     data = glob(["tests/fixtures/**/*"]),
     imports = ["tests"],
+    legacy_create_init = False,
+    main = "tests/check.py",
     deps = [":equanimity"],
 )
 
