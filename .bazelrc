@@ -1,0 +1,2 @@
+build:angr --extra_toolchains=@ifrl_angr_rust//:toolchain
+build:angr --compilation_mode=opt
