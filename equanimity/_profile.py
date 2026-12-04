@@ -14,6 +14,7 @@ from pyvex import IRSB
 
 from ._amd64_division import unsigned_division_block
 from ._amd64_fprem import fprem_outcomes
+from ._amd64_sha1rnds4 import is_register_sha1rnds4, sha1rnds4_outcomes
 from ._amd64_terminals import is_ud2_instruction
 from ._errors import UnsupportedInstructionError
 from ._loaded_image import load_object_set
@@ -316,10 +317,20 @@ def return_fprem(engine: Engine, q: Lifted) -> Advice[InstructionOutcomeFamily]:
     yield Return(fprem_outcomes(q.site.pc, q.site.pc + size))
 
 
+def register_sha1rnds4(frame: Invocation) -> bool:
+    return is_register_sha1rnds4(frame.request_for(ExecuteLifted).site.decoded.instruction_bytes)
+
+
+@Aspect
+def return_sha1rnds4(engine: Engine, q: Lifted) -> Advice[InstructionOutcomeFamily]:
+    yield Return(sha1rnds4_outcomes(q.site.pc, q.site.decoded.instruction_bytes))
+
+
 V0_RULES = (
     Rule(ExecuteLifted, exact_ud2, return_ud_fault),
     Rule(ExecuteLifted, user_hlt, return_hlt_fault),
     Rule(ExecuteLifted, is_fprem, return_fprem),
+    Rule(ExecuteLifted, register_sha1rnds4, return_sha1rnds4),
     Rule(PrepareVexBlock, unsigned_division, correct_division_fault),
     Rule(FreshState, preparing_attempt, resolve_unique_register_offset),
     Rule(SelectVexEngine, under_psadbw, use_psadbw_engine),
