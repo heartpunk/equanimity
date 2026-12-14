@@ -30,6 +30,32 @@ def test_ambiguous_register_offset_is_rejected_without_constraining_state() -> N
     assert tuple(state.solver.constraints) == before
 
 
+def test_split_ftop_only_bypasses_solver_for_constant_offsets(monkeypatch: pytest.MonkeyPatch) -> None:
+    from angr import claripy
+    from equanimity._state import Amd64AdapterError, _concretize_unique_register_read_offset, fresh_instruction_state
+
+    project = angr.load_shellcode(b"\x90", arch="amd64", load_address=0x400000)
+    state = fresh_instruction_state(project, 0x400000, selector_assignments={"ftop": 3})
+    top = state.regs.ftop
+    assert isinstance(top, claripy.ast.BV)
+    slot = (top.zero_extend(32) % 8)[31:0]
+    state.inspect.attrs.reg_read_offset = 2408 + slot * 8
+    with monkeypatch.context() as patch:
+        def unexpected(*args: object, **kwargs: object) -> None:
+            pytest.fail("constant x87 slot queried the path solver")
+        patch.setattr(type(state.solver), "eval_upto", unexpected)
+        _concretize_unique_register_read_offset(state)
+    assert state.inspect.attrs.reg_read_offset == 2432
+
+    # The residue does not pin the raw counter. A constraint can fix it later.
+    state.inspect.attrs.reg_read_offset = top
+    with pytest.raises(Amd64AdapterError, match="cannot identify selector domain"):
+        _concretize_unique_register_read_offset(state)
+    state.add_constraints(top == 0x103)
+    _concretize_unique_register_read_offset(state)
+    assert state.inspect.reg_read_offset == 0x103
+
+
 def test_nested_advice_and_restoration() -> None:
     seen = []
 

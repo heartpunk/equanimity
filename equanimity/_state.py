@@ -509,6 +509,13 @@ def _concretize_unique_register_read_offset(state: AMD64State) -> None:
         return
     offset = state.inspect.reg_read_offset
     if hasattr(offset, "op") and offset.op != "BVV":
+        # A split FTOP keeps its high bits symbolic. VEX's modulo can still
+        # reduce the entire byte offset to a constant without path constraints.
+        if "ftop" in _globals(state).get("_eq_selector_assignments", {}) and isinstance(offset, _claripy.ast.BV):
+            simplified = z3.simplify(claripy_to_z3(offset))
+            if z3.is_bv_value(simplified):
+                state.inspect.reg_read_offset = simplified.as_long()
+                return
         values = state.solver.eval_upto(offset, 2)
         if len(values) != 1:
             raise Amd64AdapterError(
