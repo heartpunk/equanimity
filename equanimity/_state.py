@@ -617,10 +617,11 @@ def fresh_instruction_state(
     return state
 
 
-def _resolve_memory_reads[T: z3.ExprRef](
-    expression: T,
-    reads: Mapping[str, MemoryRead],
-) -> T:
+type MemoryReplacements = tuple[tuple[z3.ExprRef, z3.ExprRef], ...]
+
+
+def _memory_replacements(reads: Mapping[str, MemoryRead]) -> MemoryReplacements:
+    """Expand reads in execution order, using each read's own memory snapshot."""
     replacements: list[tuple[z3.ExprRef, z3.ExprRef]] = []
     for name, (address, size, memory_at_read) in reads.items():
         address_z3 = claripy_to_z3(address)
@@ -635,6 +636,10 @@ def _resolve_memory_reads[T: z3.ExprRef](
         replacements.append(
             (placeholder, load_le(memory_at_read, address_z3, size))
         )
+    return tuple(replacements)
+
+
+def _resolve_memory_reads[T: z3.ExprRef](expression: T, replacements: MemoryReplacements) -> T:
     if replacements:
         return z3.substitute(expression, *replacements)
     return expression
@@ -643,7 +648,7 @@ def _resolve_memory_reads[T: z3.ExprRef](
 def _post_flag_updates(
     post: AMD64State,
     source: int,
-    reads: Mapping[str, MemoryRead],
+    replacements: MemoryReplacements,
 ) -> dict[str, z3.ExprRef]:
     from angr.errors import SimCCallError, SimError
 
@@ -667,36 +672,36 @@ def _post_flag_updates(
         bit = _AMD64_FLAG_BIT[name]
         value = _resolve_memory_reads(
             claripy_to_z3(_claripy.Extract(bit, bit, post_rflags)),
-            reads,
+            replacements,
         )
         if not value.eq(canonical_flag(name)):
             updates[f"rflags_{name}"] = value
     return updates
 
 
-def _post_updates(post: AMD64State, source: int) -> dict[str, z3.ExprRef]:
-    reads = _globals(post).get("_eq_memory_reads", {})
+def _post_updates(post: AMD64State, source: int, replacements: MemoryReplacements) -> dict[str, z3.ExprRef]:
     updates: dict[str, z3.ExprRef] = {}
     for item in AMD64_LAYOUT.storage:
         if item.name in NORMALIZED_AMD64_FLAGS or item.name == AMD64_LAYOUT.ip_view:
             continue
         value = _resolve_memory_reads(
             claripy_to_z3(post.registers.load(item.offset, size=item.size_bytes,
-                                            endness=post.arch.register_endness)), reads)
+                                            endness=post.arch.register_endness)), replacements)
         if not value.eq(canonical_register(item.name)):
             updates[item.name] = value
-    updates.update(_post_flag_updates(post, source, reads))
+    updates.update(_post_flag_updates(post, source, replacements))
     return updates
 
 
 def _symbolic_target_update(
     post: AMD64State,
     updates: dict[str, z3.ExprRef],
+    replacements: MemoryReplacements,
 ) -> tuple[z3.BitVecRef, int | None]:
     target = _resolve_memory_reads(
         claripy_to_z3(post.registers.load(post.arch.ip_offset, size=post.arch.bytes,
                                        endness=post.arch.register_endness)),
-        _globals(post).get("_eq_memory_reads", {}),
+        replacements,
     )
     if not z3.is_bv(target) or target.size() != 64:
         raise Amd64AdapterError("instruction target is not BV64")
@@ -761,19 +766,19 @@ def normalize_outcomes(source: int, mnemonic: str, successors: tuple[AMD64State,
         raise Amd64AdapterError(f"instruction at {source:#x} has no outcomes")
     outcomes = []
     for outcome_id, post in enumerate(successors):
-        reads = _globals(post).get("_eq_memory_reads", {})
+        replacements = _memory_replacements(_globals(post).get("_eq_memory_reads", {}))
         constraints = [
-            _resolve_memory_reads(claripy_to_z3(c), reads)
+            _resolve_memory_reads(claripy_to_z3(c), replacements)
             for c in post.solver.constraints
         ]
         guard = (z3.And(*constraints) if constraints else
                  z3.BoolVal(True, ctx=LTS_EXTRACTION_CONTEXT))
-        updates = _post_updates(post, source)
+        updates = _post_updates(post, source, replacements)
         if _globals(post)["_eq_memory_written"]:
             updates[MEMORY_NAME] = _resolve_memory_reads(
-                _globals(post)["_eq_memory_expr"], reads,
+                _globals(post)["_eq_memory_expr"], replacements,
             )
-        target, target_value = _symbolic_target_update(post, updates)
+        target, target_value = _symbolic_target_update(post, updates, replacements)
         jumpkind = post.history.jumpkind
         assert jumpkind is not None
         outcomes.append(InstructionOutcome(

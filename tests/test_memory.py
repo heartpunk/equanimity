@@ -119,7 +119,7 @@ def test_nested_symbolic_read_observes_overlapping_stores(tmp_path: Path) -> Non
     from elf import write_fixture
     from equanimity._loaded_image import load_object_set
     from equanimity._state import (
-        _globals, _resolve_memory_reads, canonical_memory, canonical_register,
+        _globals, _memory_replacements, _resolve_memory_reads, canonical_memory, canonical_register,
         claripy_to_z3, fresh_instruction_state,
     )
     path = tmp_path / "image"
@@ -133,11 +133,11 @@ def test_nested_symbolic_read_observes_overlapping_stores(tmp_path: Path) -> Non
     after = state.memory.load(q, 4, endness=Endness.LE)
     nested = state.memory.load(before.zero_extend(48), 1)
 
-    reads = _globals(state)["_eq_memory_reads"]
+    replacements = _memory_replacements(_globals(state)["_eq_memory_reads"])
     memory = canonical_memory()
     a, b = canonical_register("rdi"), canonical_register("rsi")
     old = word(memory, a, 2)
     expected = store(memory, a, z3.BitVecVal(0xDEBC8113, 32, ctx=a.ctx), 4)
-    prove(_resolve_memory_reads(claripy_to_z3(before), reads) == old)
-    prove(_resolve_memory_reads(claripy_to_z3(after), reads) == word(expected, b, 4))
-    prove(_resolve_memory_reads(claripy_to_z3(nested), reads) == expected[z3.ZeroExt(48, old)])
+    prove(_resolve_memory_reads(claripy_to_z3(before), replacements) == old)
+    prove(_resolve_memory_reads(claripy_to_z3(after), replacements) == word(expected, b, 4))
+    prove(_resolve_memory_reads(claripy_to_z3(nested), replacements) == expected[z3.ZeroExt(48, old)])
