@@ -1,5 +1,19 @@
 module(name = "equanimity", version = "0.1.0")
-bazel_dep(name = "rules_python", version = "1.7.0")
+bazel_dep(name = "rules_python", version = "2.5.1")
+
+bazel_dep(name = "ayxg", version = "0.1.0")
+git_override(
+    module_name = "ayxg",
+    remote = "https://github.com/heartpunk/ayxg.git",
+    commit = "0d9d06fc53ddc1e15a1329038d4845779fc3378a",
+)
+
+bazel_dep(name = "ifrl", version = "0.1.0")
+git_override(
+    module_name = "ifrl",
+    remote = "https://github.com/heartpunk/ifrl.git",
+    commit = "2e558d94f918130a6456b6084563dbfa9d53f3ab",
+)
 
 runtime = use_repo_rule("//:runtime.bzl", "runtime_repository")
 runtime(name = "equanimity_runtime")

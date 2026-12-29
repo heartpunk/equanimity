@@ -1,5 +1,5 @@
 """Concrete dictionary layouts for loaded images."""
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 
 class Segment(TypedDict):
@@ -51,7 +51,17 @@ class ObjectRecord(TypedDict):
     skipped_relocations: list[SkippedRelocation]
 
 
+class Dependency(TypedDict):
+    requester: str
+    kind: str
+    name: str
+    provider: str | None
+
+
 class LoadedImage(TypedDict):
+    dependencies: NotRequired[list[Dependency]]
+    root_sha256: NotRequired[str]
+    load_sha256: NotRequired[str]
     schema: str
     objects: list[ObjectRecord]
     initialization_only: bool

@@ -6,7 +6,7 @@ def _runtime(ctx):
         fail("Run Bazel in the Equanimity dev shell")
     ctx.symlink(ctx.getenv("EQUANIMITY_MYPY"), "mypy")
     imports = []
-    for index, path in enumerate(ctx.getenv("PYTHONPATH", "").split(":")):
+    for index, path in enumerate(ctx.getenv("EQUANIMITY_BAZEL_EXTRAS", ctx.getenv("PYTHONPATH", "")).split(":")):
         if not path.startswith("/nix/store/"):
             fail("Expected flake-provided dependency paths in PYTHONPATH")
         directory = "site{}".format(index)

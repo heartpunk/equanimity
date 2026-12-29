@@ -8,7 +8,14 @@ filegroup(
 
 py_library(
     name = "equanimity",
+    deps = [":backend_sources", "@equanimity_runtime//:extras"],
+    visibility = ["//visibility:public"],
+)
+
+# Consumers supply the runtime for these same Python sources.
+py_library(
+    name = "backend_sources",
     srcs = [":python_sources"],
-    deps = ["@equanimity_runtime//:extras"],
+    deps = ["@ayxg//:z3"],
     visibility = ["//visibility:public"],
 )

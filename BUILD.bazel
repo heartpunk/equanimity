@@ -3,6 +3,7 @@ load("@rules_python//python:defs.bzl", "py_test")
 py_test(
     name = "smoke",
     srcs = ["tests/smoke.py"],
+    legacy_create_init = False,
     main = "tests/smoke.py",
     deps = ["@equanimity_runtime//:extras"],
 )
@@ -17,6 +18,7 @@ alias(
 py_test(
     name = "conformance",
     srcs = glob(["tests/*.py"], exclude = ["tests/smoke.py"]),
+    legacy_create_init = False,
     main = "tests/check.py",
     data = glob(["tests/fixtures/**/*"]),
     imports = ["tests"],

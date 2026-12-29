@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
 
 import angr
@@ -20,6 +19,7 @@ from cle.backends.relocation import Relocation
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
 
+from ._dependencies import Closure, resolve
 from ._records import (
     FunctionSymbol,
     LoadedImage,
@@ -53,24 +53,19 @@ def relocation_write_size(reloc: Relocation) -> int:
     raise ValueError(f'unsupported relocation write extent: {type(reloc).__name__}')
 
 
-def load_object_set(artifact: Path, specification: Path | None = None) -> angr.Project:
-    """No dependency searching or SimProcedure substitution; exact object set."""
-    objects = json.loads(specification.read_text()) if specification else []
-    paths: list[str] = []
-    options: dict[str, dict[str, int]] = {}
-    for record in objects:
-        path = Path(record['path']).resolve()
-        if hashlib.sha256(path.read_bytes()).hexdigest() != record['sha256']:
-            raise ValueError(f"object hash mismatch: {path}")
-        if str(path) in options or path == artifact.resolve():
-            raise ValueError(f"duplicate object in specification: {path}")
-        paths.append(str(path))
-        options[str(path)] = {'base_addr': record['base_addr']}
+def load_object_set(artifact: Path, specification: Path | None = None, *,
+                    closure: Closure | None = None) -> angr.Project:
+    """Load the entire declared closure as one relocation context."""
+    closure = closure or resolve(artifact, specification)
+    # An explicit Path asks CLE to open that file directly. String requests
+    # use basename aliases and can lose all but one packaged 'qemu.elf'.
+    paths = [path for path in closure.files if path != artifact.resolve()]
+    options = {str(path): {"base_addr": base} for path, base in closure.bases.items()}
     project = angr.Project(str(artifact), auto_load_libs=False,
         use_sim_procedures=False, load_options={'force_load_libs': paths, 'lib_opts': options})
     actual = {str(Path(obj.binary).resolve()) for obj in project.loader.all_objects
               if getattr(obj, 'binary', None) and Path(obj.binary).is_file()}
-    expected = {str(artifact.resolve()), *paths}
+    expected = {str(artifact.resolve()), *(str(path) for path in paths)}
     if actual != expected:
         raise ValueError(f"loaded object set differs: expected={expected}, actual={actual}")
     for obj in project.loader.all_objects:

@@ -13,6 +13,7 @@ from ayxg.expr import Declaration, TermSort, TypedExpr
 from ayxg.z3 import expr_from_z3, typed_conversion_cache
 
 from ._architecture import ArchitectureRecord, architecture_layout
+from ._dependencies import resolve
 from ._errors import UnsupportedInstructionError
 from ._loaded_image import loaded_image_data
 from ._profile import (
@@ -23,6 +24,7 @@ from ._profile import (
     ExecuteLifted,
     FreshState,
     Load,
+    ResolvedLoad,
     LoadRequest,
     PrepareVexBlock,
     SelectVexEngine,
@@ -104,7 +106,10 @@ class Equanimity:
             expected = sha256(request.artifact.read_bytes()).hexdigest()
             if request.sha256 is not None and request.sha256 != expected:
                 raise ValueError("artifact hash mismatch")
-            project = self._engine.call(Load, request)
+            closure = resolve(request.artifact, request.objects, runtime_files=request.runtime_files,
+                              library_dirs=request.library_dirs, strict=request.strict_deps,
+                              runtime_bindings=request.runtime_bindings)
+            project = self._engine.call(Load, ResolvedLoad(request, closure))
             if sha256(request.artifact.read_bytes()).hexdigest() != expected:
                 raise ValueError("artifact changed while loading")
             if project.arch.name != "AMD64" or project.arch.bits != 64:
@@ -113,6 +118,7 @@ class Equanimity:
                                              if d.sort == "array" else TermSort.bv(d.width))
                                  for d in canonical_declarations(project.arch))
             snapshot = loaded_image_data(project)
+            closure.bind(snapshot, request.artifact)
             executable = _ExecutableImage.from_snapshot(snapshot)
             scan = _scan(project, executable, request.static_scan) if request.static_scan is not None else None
             if sha256(request.artifact.read_bytes()).hexdigest() != expected:

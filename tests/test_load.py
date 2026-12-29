@@ -244,7 +244,7 @@ class LoadedImageSemantics(unittest.TestCase):
 
     def test_changed_artifact_is_rejected(self) -> None:
         from unittest.mock import patch
-        from equanimity._profile import Load
+        from equanimity._profile import Load, ResolvedLoad
         from equanimity.stages import Engine
         import angr
 
@@ -253,7 +253,7 @@ class LoadedImageSemantics(unittest.TestCase):
             elf_fixture(path)
             original = Load.perform
 
-            def replace_after_load(stage: Load, engine: Engine, request: LoadRequest) -> angr.Project:
+            def replace_after_load(stage: Load, engine: Engine, request: ResolvedLoad) -> angr.Project:
                 project = original(stage, engine, request)
                 data = bytearray(path.read_bytes())
                 data[0x200] = 0x90

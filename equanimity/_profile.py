@@ -16,6 +16,7 @@ from ._amd64_division import unsigned_division_block
 from ._amd64_fprem import fprem_outcomes
 from ._amd64_terminals import is_ud2_instruction
 from ._errors import UnsupportedInstructionError
+from ._dependencies import Closure
 from ._loaded_image import load_object_set
 from ._state import (
     _SELECTOR_DOMAINS,
@@ -44,6 +45,17 @@ class LoadRequest:
     objects: Path | None = None
     sha256: str | None = None
     static_scan: StaticScanScope | None = None
+    # None searches ELF paths. An explicit tuple (even empty) is hermetic.
+    runtime_files: tuple[Path, ...] | None = None
+    library_dirs: tuple[Path, ...] = ()
+    strict_deps: bool = False
+    runtime_bindings: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class ResolvedLoad:
+    request: LoadRequest
+    closure: Closure
 
 
 @dataclass(frozen=True)
@@ -60,9 +72,9 @@ class AttemptRequest:
     irsb: IRSB | None = None
 
 
-class Load(RuntimePhase[LoadRequest, _angr.Project]):
-    def perform(self, engine: Engine, q: LoadRequest) -> _angr.Project:
-        return load_object_set(q.artifact, q.objects)
+class Load(RuntimePhase[ResolvedLoad, _angr.Project]):
+    def perform(self, engine: Engine, q: ResolvedLoad) -> _angr.Project:
+        return load_object_set(q.request.artifact, closure=q.closure)
 
 
 class FreshState(Stage[AttemptRequest, AMD64State]):
