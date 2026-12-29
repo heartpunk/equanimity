@@ -1,4 +1,4 @@
-"""Canonical AMD64 symbolic state adapted from the mxoq extractor."""
+"""Canonical little-endian 64-bit symbolic instruction state."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from angr.state_plugins.inspect import EventType
 
 import angr as _angr
 from angr import claripy as _claripy
-from ._architecture import ArchitectureLayout, NORMALIZED_AMD64_FLAGS, architecture_layout
+from ._architecture import ArchitectureLayout, LAZY_FLAGS, architecture_layout
 
 import archinfo
 from pyvex import IRSB
@@ -37,7 +37,7 @@ MEMORY_NAME = "mem"
 # obtains the layout from project.arch and checks this declaration domain.
 AMD64_LAYOUT = architecture_layout(archinfo.ArchAMD64())
 REGISTER_NAMES = tuple(s.name for s in AMD64_LAYOUT.storage
-                       if s.name not in NORMALIZED_AMD64_FLAGS)
+                       if s.name not in LAZY_FLAGS)
 CANONICAL_NAMES = REGISTER_NAMES + tuple(f"rflags_{n}" for n in FLAG_NAMES) + (MEMORY_NAME,)
 
 LTS_EXTRACTION_CONTEXT = z3.Context()
@@ -138,6 +138,13 @@ _AMD64_FLAG_BIT: dict[str, int] = {
 }
 
 
+# Keep the AMD64 order stable. Both architectures use lazy VEX condition codes.
+def _flag_bits(layout: ArchitectureLayout) -> dict[str, int]:
+    if layout.name == "AARCH64":
+        return {f"nzcv_{n}": getattr(_angr_ccall, f"ARM64G_CC_SHIFT_{n}") for n in "NZCV"}
+    return {f"rflags_{n}": _AMD64_FLAG_BIT[n] for n in FLAG_NAMES}
+
+
 @dataclass(frozen=True)
 class CanonicalDeclaration:
     name: str
@@ -190,11 +197,11 @@ def canonical_declarations(arch: archinfo.Arch | None = None) -> tuple[Canonical
     return (
         tuple(
             CanonicalDeclaration(item.name, "bv", item.bits)
-            for item in layout.storage if item.name not in NORMALIZED_AMD64_FLAGS
+            for item in layout.storage if item.name not in LAZY_FLAGS
         )
         + tuple(
-            CanonicalDeclaration(f"rflags_{name}", "bv", 1)
-            for name in FLAG_NAMES
+            CanonicalDeclaration(name, "bv", 1)
+            for name in _flag_bits(layout)
         )
         + (CanonicalDeclaration(MEMORY_NAME, "array", 8, layout.address_bits),)
     )
@@ -364,11 +371,12 @@ def _require_memory_shape(
         )
 
 
-def source_rip_guard(source: int) -> z3.BoolRef:
+def source_rip_guard(source: int, layout: ArchitectureLayout = AMD64_LAYOUT) -> z3.BoolRef:
     source = _u64(source, "source")
-    return canonical_register(AMD64_LAYOUT.ip_view) == z3.BitVecVal(
+    pc = z3.BitVec(layout.ip_view, layout.address_bits, ctx=LTS_EXTRACTION_CONTEXT)
+    return pc == z3.BitVecVal(
         source,
-        AMD64_LAYOUT.address_bits,
+        layout.address_bits,
         ctx=LTS_EXTRACTION_CONTEXT,
     )
 
@@ -394,22 +402,12 @@ def require_mirrored_rip(
         raise Amd64AdapterError("target and post-rip disagree semantically")
 
 
-def _seed_flag_bvs() -> dict[str, _claripy.ast.BV]:
-    return {
-        name: _claripy.BVS(
-            f"rflags_{name}",
-            1,
-            explicit_name=True,
-        )
-        for name in FLAG_NAMES
-    }
-
-
-def _initial_cc_dep1(flag_bvs: Mapping[str, _claripy.ast.BV]) -> _claripy.ast.BV:
+def _initial_cc_dep1(flag_bvs: Mapping[str, _claripy.ast.BV],
+                     bits: Mapping[str, int]) -> _claripy.ast.BV:
     pieces: list[_claripy.ast.BV] = []
     next_bit = 63
     for name, bit in sorted(
-        _AMD64_FLAG_BIT.items(),
+        bits.items(),
         key=lambda item: -item[1],
     ):
         if next_bit > bit:
@@ -488,8 +486,10 @@ _SELECTOR_DOMAINS = {
     "sseround": tuple(range(4)),
     "fpround": tuple(range(4)),
     "ftop": tuple(range(8)),
+    "fpcr": tuple(mode << 22 for mode in range(4)),
 }
-_SELECTOR_MASKS = {"ftop": 7}
+_SELECTOR_MASKS = {"ftop": 7, "fpcr": 3 << 22}
+_AMD64_SELECTORS = tuple(n for n in _SELECTOR_DOMAINS if n != "fpcr")
 
 
 class _SelectorSplitRequired(Exception):
@@ -517,6 +517,17 @@ def _concretize_unique_register_read_offset(state: AMD64State) -> None:
         state.inspect.reg_read_offset = values[0]
 
 
+def _unique_fpcr_mode(state: AMD64State) -> None:
+    # VEX derives the 32-bit rounding argument by swapping FPCR[23:22]
+    # with shifts and masks. angr otherwise defaults to nearest when that
+    # argument is syntactically symbolic. Only replace a proven singleton.
+    expr = state.inspect.tmp_write_expr
+    if isinstance(expr, _claripy.ast.BV) and expr.size() == 32 and expr.variables == {"fpcr"}:
+        values = state.solver.eval_upto(expr, 2)
+        if len(values) == 1 and values[0] in range(4):
+            state.inspect.tmp_write_expr = _claripy.BVV(values[0], 32)
+
+
 def _selector_read_hook(state: AMD64State) -> None:
     if not _globals(state).get("_eq_capture_selectors", False):
         return
@@ -526,14 +537,16 @@ def _selector_read_hook(state: AMD64State) -> None:
             raise Amd64AdapterError("symbolic register-file offset cannot identify selector domain")
         offset = int(offset.args[0])
     size = _access_size(state.inspect.reg_read_length, "register read")
-    for name in _SELECTOR_DOMAINS:
-        item = AMD64_LAYOUT.register(name)
+    layout = _globals(state)["_eq_architecture_layout"]
+    names = ("fpcr",) if layout.name == "AARCH64" else _AMD64_SELECTORS
+    for name in names:
+        item = layout.register(name)
         if offset < item.offset + item.size_bytes and item.offset < offset + size:
             expression = state.inspect.reg_read_expr
             if expression is not None and expression.symbolic:
                 if name in _globals(state).get("_eq_selector_assignments", {}) and name in _SELECTOR_MASKS:
-                    # A modular selector retains its raw counter high bits.
-                    # VEX computes its slot modulo8, simplifying the low bits.
+                    # Masked selectors keep the other register bits symbolic.
+                    # VEX consumes the x87 slot or the AArch64 FPCR mode.
                     continue
                 if name in _globals(state).get("_eq_selector_assignments", {}):
                     raise Amd64AdapterError(
@@ -547,10 +560,7 @@ def fresh_instruction_state(
     """Create the canonical symbolic pre-state for one real instruction."""
 
     source = _u64(source, "source")
-    if project.arch.name != "AMD64" or project.arch.bits != 64:
-        raise Amd64AdapterError(
-            f"unexpected architecture: {project.arch.name}/{project.arch.bits}"
-        )
+    layout = architecture_layout(project.arch)
     state = cast(AMD64State, project.factory.blank_state(addr=source))
     state.options.add(_angr.options.NO_IP_CONCRETIZATION)
     state.options.add(_angr.options.PRODUCE_ZERODIV_SUCCESSORS)
@@ -559,12 +569,11 @@ def fresh_instruction_state(
     state.options.add(_angr.options.SYMBOLIC_WRITE_ADDRESSES)
     state.options.add(_angr.options.UNDER_CONSTRAINED_SYMEXEC)
     state.options.discard(_angr.options.UNICORN)
-    layout = architecture_layout(project.arch)
-    if layout != AMD64_LAYOUT:
+    if layout.name == "AMD64" and layout != AMD64_LAYOUT:
         raise Amd64AdapterError("project architecture layout differs from canonical declaration layout")
     _globals(state)["_eq_architecture_layout"] = layout
     for item in layout.storage:
-        if item.name in NORMALIZED_AMD64_FLAGS:
+        if item.name in LAZY_FLAGS:
             continue
         state.registers.store(item.offset, _claripy.BVS(item.name, item.bits, explicit_name=True),
                               size=item.size_bytes, endness=project.arch.register_endness)
@@ -572,6 +581,8 @@ def fresh_instruction_state(
                           size=project.arch.bytes, endness=project.arch.register_endness)
 
     assignments = dict(selector_assignments or {})
+    if "fpcr" in assignments:
+        state.inspect.b(EventType.TMP_WRITE, when=_angr.BP_BEFORE, action=_unique_fpcr_mode)
     for name, selected in assignments.items():
         if name not in _SELECTOR_DOMAINS or selected not in _SELECTOR_DOMAINS[name]:
             raise Amd64AdapterError(f"invalid explicit selector assignment {name}={selected}")
@@ -590,9 +601,11 @@ def fresh_instruction_state(
     _globals(state)["_eq_capture_selectors"] = True
     state.inspect.b(EventType.REG_READ, when=_angr.BP_AFTER, action=_selector_read_hook)
 
-    flag_bvs = _seed_flag_bvs()
-    state.regs.cc_op = _claripy.BVV(_AMD64_OP_COPY, 64)
-    state.regs.cc_dep1 = _initial_cc_dep1(flag_bvs)
+    bits = _flag_bits(layout)
+    flag_bvs = {n: _claripy.BVS(n, 1, explicit_name=True) for n in bits}
+    copy = _angr_ccall.ARM64G_CC_OP_COPY if layout.name == "AARCH64" else _AMD64_OP_COPY
+    state.regs.cc_op = _claripy.BVV(copy, 64)
+    state.regs.cc_dep1 = _initial_cc_dep1(flag_bvs, bits)
     state.regs.cc_dep2 = _claripy.BVV(0, 64)
     state.regs.cc_ndep = _claripy.BVV(0, 64)
     _globals(state)["_eq_flag_bvs"] = flag_bvs
@@ -640,6 +653,19 @@ def _resolve_memory_reads[T: z3.ExprRef](
     return expression
 
 
+def _arm64_flags(post: AMD64State, op: _claripy.ast.BV) -> _claripy.ast.BV:
+    # CCMP and CCMN select the lazy operation itself. Evaluate each arm
+    # against the same (possibly conditional) dependencies, then reassemble
+    # under the original guard. Choosing one concrete opcode loses a path.
+    if op.op == "If":
+        guard, yes, no = op.args
+        return _claripy.If(guard, _arm64_flags(post, yes), _arm64_flags(post, no))
+    if op.symbolic:
+        raise Amd64AdapterError("unsupported symbolic AArch64 flags operation")
+    return cast(_claripy.ast.BV, _angr_ccall.arm64g_calculate_flags_nzcv(
+        post, op, post.regs.cc_dep1, post.regs.cc_dep2, post.regs.cc_ndep))
+
+
 def _post_flag_updates(
     post: AMD64State,
     source: int,
@@ -656,34 +682,37 @@ def _post_flag_updates(
         pass
 
     try:
-        post_rflags = cast(_claripy.ast.BV, post.regs.rflags)
+        if post.arch.name == "AARCH64":
+            flags = _arm64_flags(post, cast(_claripy.ast.BV, post.regs.cc_op))
+        else:
+            flags = cast(_claripy.ast.BV, post.regs.rflags)
     except errors as exc:
         raise Amd64AdapterError(
             f"instruction at {source:#x} has unsupported flag state"
         ) from exc
 
     updates: dict[str, z3.ExprRef] = {}
-    for name in FLAG_NAMES:
-        bit = _AMD64_FLAG_BIT[name]
+    for name, bit in _flag_bits(_globals(post)["_eq_architecture_layout"]).items():
         value = _resolve_memory_reads(
-            claripy_to_z3(_claripy.Extract(bit, bit, post_rflags)),
+            claripy_to_z3(_claripy.Extract(bit, bit, flags)),
             reads,
         )
-        if not value.eq(canonical_flag(name)):
-            updates[f"rflags_{name}"] = value
+        if not value.eq(z3.BitVec(name, 1, ctx=LTS_EXTRACTION_CONTEXT)):
+            updates[name] = value
     return updates
 
 
 def _post_updates(post: AMD64State, source: int) -> dict[str, z3.ExprRef]:
     reads = _globals(post).get("_eq_memory_reads", {})
     updates: dict[str, z3.ExprRef] = {}
-    for item in AMD64_LAYOUT.storage:
-        if item.name in NORMALIZED_AMD64_FLAGS or item.name == AMD64_LAYOUT.ip_view:
+    layout = _globals(post)["_eq_architecture_layout"]
+    for item in layout.storage:
+        if item.name in LAZY_FLAGS or item.name == layout.ip_view:
             continue
         value = _resolve_memory_reads(
             claripy_to_z3(post.registers.load(item.offset, size=item.size_bytes,
                                             endness=post.arch.register_endness)), reads)
-        if not value.eq(canonical_register(item.name)):
+        if not value.eq(z3.BitVec(item.name, item.bits, ctx=LTS_EXTRACTION_CONTEXT)):
             updates[item.name] = value
     updates.update(_post_flag_updates(post, source, reads))
     return updates
@@ -700,8 +729,9 @@ def _symbolic_target_update(
     )
     if not z3.is_bv(target) or target.size() != 64:
         raise Amd64AdapterError("instruction target is not BV64")
-    updates[AMD64_LAYOUT.ip_view] = target
-    require_mirrored_rip(target, updates[AMD64_LAYOUT.ip_view])
+    ip = _globals(post)["_eq_architecture_layout"].ip_view
+    updates[ip] = target
+    require_mirrored_rip(target, updates[ip])
     simplified = z3.simplify(target)
     target_value = (
         simplified.as_long() if z3.is_bv_value(simplified) else None
@@ -788,4 +818,5 @@ def normalize_outcomes(source: int, mnemonic: str, successors: tuple[AMD64State,
                 jumpkind,
             ),
         ))
-    return InstructionOutcomeFamily(source, source_rip_guard(source), tuple(outcomes))
+    layout = _globals(successors[0])["_eq_architecture_layout"]
+    return InstructionOutcomeFamily(source, source_rip_guard(source, layout), tuple(outcomes))

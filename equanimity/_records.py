@@ -45,6 +45,7 @@ class ObjectRecord(TypedDict):
     mapped_base: int
     linked_base: int
     function_symbols: list[FunctionSymbol]
+    instruction_ranges: NotRequired[list[list[int]]]
     segments: list[Segment]
     relocations: list[RelocationRecord]
     undefined_bytes: list[UndefinedBytes]

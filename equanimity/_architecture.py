@@ -1,8 +1,8 @@
 """Register-file layout derived from the instantiated angr architecture.
 
 Backing storage is declared once. Aliases are views, not independent state.
-AMD64's four lazy condition-code fields are normalized to six flag bits by the
-adapter; all other modeled registers, including artificial ones, are retained.
+Normalize the four lazy condition-code fields to RFLAGS or NZCV. Retain all
+other modeled registers, including artificial ones.
 """
 from __future__ import annotations
 from dataclasses import dataclass
@@ -89,12 +89,13 @@ class ArchitectureLayout:
 
 
 # This is a semantic representation policy, not a register inventory. These
-# fields encode a delayed calculation of the same six architectural flag bits.
-NORMALIZED_AMD64_FLAGS = frozenset(("cc_op", "cc_dep1", "cc_dep2", "cc_ndep"))
+# fields encode a delayed calculation of the architectural flags.
+NORMALIZED_AMD64_FLAGS = LAZY_FLAGS = frozenset(("cc_op", "cc_dep1", "cc_dep2", "cc_ndep"))
 
 
 def architecture_layout(arch: archinfo.Arch) -> ArchitectureLayout:
-    if arch.name != "AMD64" or arch.bits != 64:
+    if (arch.name not in {"AMD64", "AARCH64"} or arch.bits != 64
+            or arch.memory_endness != "Iend_LE" or arch.register_endness != "Iend_LE"):
         raise ArchitectureLayoutError(f"unsupported architecture {arch.name}/{arch.bits}")
     candidates = []
     for register in arch.register_list:

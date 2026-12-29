@@ -19,6 +19,7 @@ from cle.backends.relocation import Relocation
 from elftools.elf.elffile import ELFFile
 from elftools.elf.relocation import RelocationSection
 
+from . import _macho
 from ._dependencies import Closure, resolve
 from ._records import (
     FunctionSymbol,
@@ -60,8 +61,14 @@ def load_object_set(artifact: Path, specification: Path | None = None, *,
     # An explicit Path asks CLE to open that file directly. String requests
     # use basename aliases and can lose all but one packaged 'qemu.elf'.
     paths = [path for path in closure.files if path != artifact.resolve()]
-    options = {str(path): {"base_addr": base} for path, base in closure.bases.items()}
-    project = angr.Project(str(artifact), auto_load_libs=False,
+    options: dict[str, dict[str, object]] = {
+        str(path): {"base_addr": base} for path, base in closure.bases.items()
+    }
+    for path in paths:
+        if _macho.is_macho(path):
+            options.setdefault(str(path), {})["backend"] = _macho.DarwinImage
+    main_opts = {"backend": _macho.DarwinImage} if _macho.is_macho(artifact) else {}
+    project = angr.Project(str(artifact), auto_load_libs=False, main_opts=main_opts,
         use_sim_procedures=False, load_options={'force_load_libs': paths, 'lib_opts': options})
     actual = {str(Path(obj.binary).resolve()) for obj in project.loader.all_objects
               if getattr(obj, 'binary', None) and Path(obj.binary).is_file()}
@@ -72,7 +79,7 @@ def load_object_set(artifact: Path, specification: Path | None = None, *,
         if not getattr(obj, "binary", None):
             continue
         object_path = str(Path(obj.binary).resolve())
-        if object_path in options and obj.mapped_base != options[object_path]["base_addr"]:
+        if "base_addr" in options.get(object_path, {}) and obj.mapped_base != options[object_path]["base_addr"]:
             raise ValueError(f"loaded object base differs for {object_path}")
     hook_candidates = {project.entry}
     for obj in project.loader.all_objects:
@@ -138,13 +145,15 @@ def loaded_image_data(project: angr.Project) -> LoadedImage:
             continue
         segments: list[Segment] = []
         for segment in obj.segments:
+            if getattr(segment, "segname", None) == "__PAGEZERO":
+                continue
             size = segment.memsize
             segments.append({'address': segment.min_addr, 'size': size,
                 'readable': bool(segment.is_readable), 'writable': bool(segment.is_writable),
                 'executable': bool(segment.is_executable),
                 'bytes': project.loader.memory.load(segment.min_addr, size).hex()})
         relocations: list[RelocationRecord] = []
-        skipped = skipped_elf_relocations(obj)
+        skipped = [] if isinstance(obj, _macho.MachO) else skipped_elf_relocations(obj)
         undefined_bytes: list[UndefinedBytes] = [
             {"address": record["address"], "size": record["size"], "reason": record["reason"]}
             for record in skipped
@@ -155,18 +164,22 @@ def loaded_image_data(project: angr.Project) -> LoadedImage:
             resolved_path = getattr(getattr(resolved, 'owner', None), 'binary', None)
             real_target = bool(resolved_path and Path(resolved_path).is_file())
             pending_resolver = isinstance(reloc, GenericIRelativeReloc)
-            if not reloc.resolved or (resolved is not None and not real_target) or pending_resolver:
+            gap = (obj.open_pointers.get(reloc.relative_addr) if isinstance(obj, _macho.DarwinImage)
+                   else None)
+            if gap or not reloc.resolved or (resolved is not None and not real_target) or pending_resolver:
                 undefined_bytes.append({'address': reloc.rebased_addr,
-                    'size': relocation_write_size(reloc), 'reason': 'pending-resolver' if pending_resolver else 'unresolved-relocation'})
+                    'size': relocation_write_size(reloc), 'reason': gap or ('pending-resolver' if pending_resolver else 'unresolved-relocation')})
             relocations.append({'address': reloc.rebased_addr,
                 'symbol': symbol.name if symbol else None,
-                'resolved': bool(reloc.resolved and (resolved is None or real_target) and not pending_resolver),
+                'resolved': bool(not gap and reloc.resolved and (resolved is None or real_target) and not pending_resolver),
                 'target': resolved.rebased_addr if resolved else None})
         objects.append({'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
             'mapped_base': obj.mapped_base, 'linked_base': obj.linked_base,
             'function_symbols': function_symbols(obj),
             'segments': segments, 'relocations': relocations,
             'undefined_bytes': undefined_bytes, 'skipped_relocations': skipped})
+        if isinstance(obj, _macho.MachO):
+            objects[-1]["instruction_ranges"] = [[lo, hi] for lo, hi in _macho.code_ranges(obj)]
     return {'schema': 'wruh-loaded-image-v1', 'objects': objects,
         'initialization_only': True, 'unresolved_relocations_are_open': True,
         'undefined_bytes_override_segment_bytes': True}

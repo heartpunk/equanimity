@@ -15,12 +15,12 @@ from pyvex import IRSB
 from ._amd64_division import unsigned_division_block
 from ._amd64_fprem import fprem_outcomes
 from ._amd64_terminals import is_ud2_instruction
+from ._architecture import architecture_layout
 from ._errors import UnsupportedInstructionError
 from ._dependencies import Closure
 from ._loaded_image import load_object_set
 from ._state import (
     _SELECTOR_DOMAINS,
-    AMD64_LAYOUT,
     LTS_EXTRACTION_CONTEXT,
     AMD64State,
     InstructionOutcome,
@@ -131,6 +131,14 @@ class PrepareVexBlock(Stage[Lifted, IRSB]):
 class ExecuteLifted(Stage[Lifted, InstructionOutcomeFamily]):
     def perform(self, engine: Engine, q: Lifted) -> InstructionOutcomeFamily:
         pc, decoded = q.site.pc, q.site.decoded
+        if q.site.project.arch.name == "AARCH64":
+            # VEX can treat authentication hints as no-ops. AArch64 EL0
+            # has no key, signed-pointer or exceptional return model here.
+            if decoded.mnemonic.startswith(("pac", "aut", "xpac", "braa", "brab",
+                                             "blraa", "blrab", "reta", "ldra")):
+                raise UnsupportedInstructionError("pointer authentication requires additional state")
+            if decoded.mnemonic in {"svc", "hvc", "smc", "hlt", "mrs", "msr", "sys", "sysl"}:
+                raise UnsupportedInstructionError(f"{decoded.mnemonic} requires external system semantics")
         if decoded.mnemonic in {"rdtsc", "rdtscp"}:
             raise UnsupportedInstructionError("timestamp counter requires an external clock input")
         irsb = q.irsb
@@ -276,21 +284,44 @@ def user_hlt(frame: Invocation) -> bool:
     # L0's canonical AMD64 state is explicitly the userspace/CPL3 profile.
     q = frame.request_for(ExecuteLifted)
     b = q.block
-    return (q.site.decoded.mnemonic == "hlt" and b.vex.instructions == 1
+    return (q.site.project.arch.name == "AMD64" and q.site.decoded.mnemonic == "hlt"
+            and b.vex.instructions == 1
             and b.vex.size == q.site.decoded.size and b.vex.jumpkind == "Ijk_SigTRAP")
 
 
 def terminal(q: Lifted, *, fault: str, jumpkind: str, writes_ip: bool) -> InstructionOutcomeFamily:
     pc = q.site.pc
     target = z3.BitVecVal(pc, 64, ctx=LTS_EXTRACTION_CONTEXT)
-    return InstructionOutcomeFamily(pc, source_rip_guard(pc), (
+    layout = architecture_layout(q.site.project.arch)
+    return InstructionOutcomeFamily(pc, source_rip_guard(pc, layout), (
         InstructionOutcome(
             outcome_id=0, guard=z3.BoolVal(True, ctx=LTS_EXTRACTION_CONTEXT),
-            updates={AMD64_LAYOUT.ip_view: target} if writes_ip else {},
+            updates={layout.ip_view: target} if writes_ip else {},
             target=target, target_value=pc, jumpkind=jumpkind,
             fault_kind=fault,
         ),
     ))
+
+
+def arm_undefined(frame: Invocation) -> bool:
+    site = frame.request_for(ExecuteLifted).site
+    raw = site.decoded.instruction_bytes
+    return (site.project.arch.name == "AARCH64" and site.decoded.mnemonic == "udf"
+            and len(raw) == 4 and int.from_bytes(raw, "little") >> 16 == 0)
+
+
+def arm_breakpoint(frame: Invocation) -> bool:
+    site = frame.request_for(ExecuteLifted).site
+    raw = site.decoded.instruction_bytes
+    return (site.project.arch.name == "AARCH64" and site.decoded.mnemonic == "brk"
+            and len(raw) == 4 and int.from_bytes(raw, "little") & 0xffe0001f == 0xd4200000)
+
+
+@Aspect
+def return_breakpoint(engine: Engine, q: Lifted) -> Advice[InstructionOutcomeFamily]:
+    # A64 reports the address of BRK, not the following word. The exception
+    # handler and any resumption are beyond this single-instruction boundary.
+    yield Return(terminal(q, fault="signal_trap", jumpkind="Ijk_SigTRAP", writes_ip=True))
 
 
 @Aspect
@@ -329,6 +360,8 @@ def return_fprem(engine: Engine, q: Lifted) -> Advice[InstructionOutcomeFamily]:
 
 
 V0_RULES = (
+    Rule(ExecuteLifted, arm_breakpoint, return_breakpoint),
+    Rule(ExecuteLifted, arm_undefined, return_ud_fault),
     Rule(ExecuteLifted, exact_ud2, return_ud_fault),
     Rule(ExecuteLifted, user_hlt, return_hlt_fault),
     Rule(ExecuteLifted, is_fprem, return_fprem),

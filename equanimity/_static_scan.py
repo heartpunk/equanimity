@@ -1,4 +1,4 @@
-"""Bounded instruction boundaries over a relocated AMD64 image."""
+"""Bounded instruction boundaries over a relocated image."""
 from __future__ import annotations
 
 from collections.abc import Iterator
@@ -6,9 +6,23 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 from angr import Project
-from capstone import Cs
+from capstone import CS_ARCH_ARM64, Cs
 
-from ._records import LoadedImage
+from ._records import LoadedImage, ObjectRecord
+
+
+def instruction_ranges(obj: ObjectRecord) -> Iterator[tuple[int, int]]:
+    """Code sections refine executable mappings, never create permissions."""
+    selected = obj.get("instruction_ranges")
+    for segment in obj["segments"]:
+        if not segment["executable"] or not segment["size"]:
+            continue
+        base = segment["address"]
+        limit = base + segment["size"]
+        if selected is None:
+            yield base, limit
+        else:
+            yield from ((lo, hi) for lo, hi in selected if base <= lo < hi <= limit)
 
 
 @dataclass(frozen=True, order=True)
@@ -49,7 +63,7 @@ class StaticScanScope:
 
 @dataclass(frozen=True)
 class StaticSite:
-    """A decoded AMD64 long-mode site, independent of execution support."""
+    """A decoded site, independent of execution support."""
 
     address: int
     instruction_bytes: bytes
@@ -93,10 +107,9 @@ class _ExecutableImage:
     @classmethod
     def from_snapshot(cls, snapshot: LoadedImage) -> _ExecutableImage:
         segments = tuple(sorted((
-            _ExecutableSegment(segment["address"], segment["address"] + segment["size"],
-                               obj["sha256"], obj["mapped_base"])
-            for obj in snapshot["objects"] for segment in obj["segments"]
-            if segment["executable"] and segment["size"]
+            _ExecutableSegment(start, end, obj["sha256"], obj["mapped_base"])
+            for obj in snapshot["objects"]
+            for start, end in instruction_ranges(obj)
         ), key=lambda segment: segment.start))
         if any(left.end > right.start for left, right in pairwise(segments)):
             raise ValueError("overlapping executable segments")
@@ -119,7 +132,7 @@ class _ExecutableImage:
 
 
 def _decode(decoder: Cs, segment: _ExecutableSegment, address: int, code: bytes) -> StaticSite | None:
-    if not code:
+    if not code or (decoder.arch == CS_ARCH_ARM64 and address % 4):
         return None
     instruction = next(decoder.disasm(code, address, count=1), None)
     if instruction is None:
@@ -161,6 +174,11 @@ def _scan(project: Project, executable: _ExecutableImage, scope: StaticScanScope
                 offset = cursor - start
                 site = _decode(decoder, segment, cursor, code[offset:offset + 15])
                 if site is None:
+                    if decoder.arch == CS_ARCH_ARM64:
+                        boundary = min(end, (cursor & ~3) + 4)
+                        unresolved.append(AddressRange(cursor, boundary))
+                        cursor = boundary
+                        continue
                     unresolved.append(AddressRange(cursor, cursor + 1))
                     if cursor + 1 < end:
                         unexamined.append(AddressRange(cursor + 1, end))
