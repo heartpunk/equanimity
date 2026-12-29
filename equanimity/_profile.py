@@ -303,6 +303,13 @@ def terminal(q: Lifted, *, fault: str, jumpkind: str, writes_ip: bool) -> Instru
     ))
 
 
+def arm_undefined(frame: Invocation) -> bool:
+    site = frame.request_for(ExecuteLifted).site
+    raw = site.decoded.instruction_bytes
+    return (site.project.arch.name == "AARCH64" and site.decoded.mnemonic == "udf"
+            and len(raw) == 4 and int.from_bytes(raw, "little") >> 16 == 0)
+
+
 def arm_breakpoint(frame: Invocation) -> bool:
     site = frame.request_for(ExecuteLifted).site
     raw = site.decoded.instruction_bytes
@@ -354,6 +361,7 @@ def return_fprem(engine: Engine, q: Lifted) -> Advice[InstructionOutcomeFamily]:
 
 V0_RULES = (
     Rule(ExecuteLifted, arm_breakpoint, return_breakpoint),
+    Rule(ExecuteLifted, arm_undefined, return_ud_fault),
     Rule(ExecuteLifted, exact_ud2, return_ud_fault),
     Rule(ExecuteLifted, user_hlt, return_hlt_fault),
     Rule(ExecuteLifted, is_fprem, return_fprem),

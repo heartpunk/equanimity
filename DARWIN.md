@@ -6,6 +6,8 @@ This change adds thin little-endian Mach-O 64 executables, libraries and bundles
 
 * `equanimity-l0-aarch64-el0-v1` uses the architecture register layout, PC, XSP, little-endian memory and four architectural NZCV bits. Conditional compares preserve both cases of the lazy flag operation. The source address, branch guards, symbolic targets and updates remain explicit.
 * Instruction selection uses marked sections, with data-in-code regions excluded. Page permissions remain part of the memory snapshot. A bundle has a relative layout without an invented host entry point.
+* For instructions that consult FPCR, partition on bits 23 and 22. The other bits remain symbolic. A rounding temporary can be replaced only after a singleton check. The synthetic conversion test distinguishes directed rounding at the first integer above 2^53. Unsupported vector operations, FP exceptions and full hardware fidelity are still open.
+* A decoded UDF word with the architectural fixed bits records an illegal instruction at its PC. A word selected from a literal pool or jump table may have this encoding. Selection does not imply execution.
 * BRK records a trap at the faulting PC. System calls and unsupported system operations stay open. Authenticated pointers remain undefined. No model of the key state, the kernel or resumed execution is claimed.
 
 ## Limits and checks

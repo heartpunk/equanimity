@@ -486,8 +486,10 @@ _SELECTOR_DOMAINS = {
     "sseround": tuple(range(4)),
     "fpround": tuple(range(4)),
     "ftop": tuple(range(8)),
+    "fpcr": tuple(mode << 22 for mode in range(4)),
 }
-_SELECTOR_MASKS = {"ftop": 7}
+_SELECTOR_MASKS = {"ftop": 7, "fpcr": 3 << 22}
+_AMD64_SELECTORS = tuple(n for n in _SELECTOR_DOMAINS if n != "fpcr")
 
 
 class _SelectorSplitRequired(Exception):
@@ -515,6 +517,17 @@ def _concretize_unique_register_read_offset(state: AMD64State) -> None:
         state.inspect.reg_read_offset = values[0]
 
 
+def _unique_fpcr_mode(state: AMD64State) -> None:
+    # VEX derives the 32-bit rounding argument by swapping FPCR[23:22]
+    # with shifts and masks. angr otherwise defaults to nearest when that
+    # argument is syntactically symbolic. Only replace a proven singleton.
+    expr = state.inspect.tmp_write_expr
+    if isinstance(expr, _claripy.ast.BV) and expr.size() == 32 and expr.variables == {"fpcr"}:
+        values = state.solver.eval_upto(expr, 2)
+        if len(values) == 1 and values[0] in range(4):
+            state.inspect.tmp_write_expr = _claripy.BVV(values[0], 32)
+
+
 def _selector_read_hook(state: AMD64State) -> None:
     if not _globals(state).get("_eq_capture_selectors", False):
         return
@@ -524,14 +537,16 @@ def _selector_read_hook(state: AMD64State) -> None:
             raise Amd64AdapterError("symbolic register-file offset cannot identify selector domain")
         offset = int(offset.args[0])
     size = _access_size(state.inspect.reg_read_length, "register read")
-    for name in _SELECTOR_DOMAINS:
-        item = AMD64_LAYOUT.register(name)
+    layout = _globals(state)["_eq_architecture_layout"]
+    names = ("fpcr",) if layout.name == "AARCH64" else _AMD64_SELECTORS
+    for name in names:
+        item = layout.register(name)
         if offset < item.offset + item.size_bytes and item.offset < offset + size:
             expression = state.inspect.reg_read_expr
             if expression is not None and expression.symbolic:
                 if name in _globals(state).get("_eq_selector_assignments", {}) and name in _SELECTOR_MASKS:
-                    # A modular selector retains its raw counter high bits.
-                    # VEX computes its slot modulo8, simplifying the low bits.
+                    # Masked selectors keep the other register bits symbolic.
+                    # VEX consumes the x87 slot or the AArch64 FPCR mode.
                     continue
                 if name in _globals(state).get("_eq_selector_assignments", {}):
                     raise Amd64AdapterError(
@@ -566,6 +581,8 @@ def fresh_instruction_state(
                           size=project.arch.bytes, endness=project.arch.register_endness)
 
     assignments = dict(selector_assignments or {})
+    if "fpcr" in assignments:
+        state.inspect.b(EventType.TMP_WRITE, when=_angr.BP_BEFORE, action=_unique_fpcr_mode)
     for name, selected in assignments.items():
         if name not in _SELECTOR_DOMAINS or selected not in _SELECTOR_DOMAINS[name]:
             raise Amd64AdapterError(f"invalid explicit selector assignment {name}={selected}")
@@ -581,9 +598,8 @@ def fresh_instruction_state(
         state.registers.store(item.offset, chosen, size=item.size_bytes,
                               endness=project.arch.register_endness)
     _globals(state)["_eq_selector_assignments"] = assignments
-    if layout.name == "AMD64":
-        _globals(state)["_eq_capture_selectors"] = True
-        state.inspect.b(EventType.REG_READ, when=_angr.BP_AFTER, action=_selector_read_hook)
+    _globals(state)["_eq_capture_selectors"] = True
+    state.inspect.b(EventType.REG_READ, when=_angr.BP_AFTER, action=_selector_read_hook)
 
     bits = _flag_bits(layout)
     flag_bvs = {n: _claripy.BVS(n, 1, explicit_name=True) for n in bits}

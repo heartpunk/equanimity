@@ -178,3 +178,32 @@ def test_arm64e_chains_preserve_open_pointer(tmp_path: Path) -> None:
     assert slot == {"address": 0x188, "size": 8, "reason": "pointer-authentication"}
     mapped = bytes.fromhex(obj["segments"][0]["bytes"])
     assert int.from_bytes(mapped[0x180:0x188], "little") == start
+
+
+def test_a64_rounding_modes_and_undefined_word(tmp_path: Path) -> None:
+    path = tmp_path / "round"
+    base = macho(path, 8)
+    # scvtf d0, x8 / fdiv d0, d0, d1 / udf #16
+    path.write_bytes(path.read_bytes()[:base] + bytes.fromhex("0001629e0018611e10000000") + CODE[12:])
+    api = Equanimity()
+    im = api.load(LoadRequest(path, runtime_files=()))
+    ctx = z3.Context()
+    vs = Symbols(declaration_variables(im.declarations, ctx))
+    fpcr = vs.bv("fpcr")
+    for pc in (base, base + 4):
+        outcomes = api.step(im, pc).outcomes
+        assert len(outcomes) == 4
+        for i, o in enumerate(outcomes):
+            guard = boolean(expr_to_z3(o.guard, vs, ctx))
+            prove(guard == (z3.Extract(23, 22, fpcr) == i))
+            if "fpcr" in o.updates:
+                prove(z3.Implies(guard, expr_to_z3(o.updates["fpcr"], vs, ctx) == fpcr))
+            assert "q0" in o.updates and o.target_value == pc + 4
+            if pc == base:
+                # 2^53+1 rounds up only for round-toward-positive here.
+                val = expr_to_z3(o.updates["q0"], vs, ctx)
+                expected = 0x4340000000000001 if i == 1 else 0x4340000000000000
+                prove(z3.Implies(vs.bv("x8") == (1 << 53) + 1, val == expected))
+    bad, = api.step(im, base + 8).outcomes
+    assert (bad.fault_kind, bad.jumpkind, bad.target_value) == (
+        "invalid_opcode", "Ijk_SigILL", base + 8)
