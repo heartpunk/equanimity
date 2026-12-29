@@ -1,4 +1,4 @@
-"""Checked AMD64 image loading and one-instruction semantics."""
+"""Checked AMD64 and AArch64 image loading and one-instruction semantics."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -40,6 +40,7 @@ from ._static_scan import (
     _decode_at,
     _ExecutableImage,
     _scan,
+    instruction_ranges,
 )
 from .results import Outcome, StepResult
 from .stages import Engine
@@ -48,6 +49,7 @@ __all__ = [
     "AddressRange",
     "Equanimity",
     "Image",
+    "instruction_ranges",
     "LoadRequest",
     "Outcome",
     "StaticScan",
@@ -112,8 +114,10 @@ class Equanimity:
             project = self._engine.call(Load, ResolvedLoad(request, closure))
             if sha256(request.artifact.read_bytes()).hexdigest() != expected:
                 raise ValueError("artifact changed while loading")
-            if project.arch.name != "AMD64" or project.arch.bits != 64:
-                raise ValueError("expected an AMD64 image")
+            layout = architecture_layout(project.arch)
+            if any(obj.arch.name != layout.name for obj in project.loader.all_objects
+                   if getattr(obj, "binary", None)):
+                raise ValueError("mixed architecture image")
             declarations = tuple(Declaration(d.name, TermSort.array(cast(int, d.index_width), d.width)
                                              if d.sort == "array" else TermSort.bv(d.width))
                                  for d in canonical_declarations(project.arch))
@@ -123,8 +127,9 @@ class Equanimity:
             scan = _scan(project, executable, request.static_scan) if request.static_scan is not None else None
             if sha256(request.artifact.read_bytes()).hexdigest() != expected:
                 raise ValueError("artifact changed while loading")
-            image = Image(declarations, architecture_layout(project.arch).to_data(), snapshot,
-                          "equanimity-l0-amd64-cpl3-v1", scan)
+            profile = ("equanimity-l0-aarch64-el0-v1" if layout.name == "AARCH64"
+                       else "equanimity-l0-amd64-cpl3-v1")
+            image = Image(declarations, layout.to_data(), snapshot, profile, scan)
             sites = {site.address: site for site in scan.sites} if scan is not None else None
             self._sessions[image] = _Session(project, executable, sites)
             return image

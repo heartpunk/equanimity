@@ -1,7 +1,7 @@
-"""Resolve ELF file dependencies before CLE assigns addresses.
+"""Resolve ELF and Mach-O file dependencies before CLE assigns addresses.
 
 The runtime search universe can be closed explicitly (e.g. Bazel inputs).
-Never execute the ELF or substitute host libraries for missing declared files.
+Never execute the artifact or substitute host libraries for missing declared files.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pathlib import Path
 
 from elftools.elf.elffile import ELFFile
 
+from . import _macho
 from ._records import Dependency, LoadedImage
 
 
@@ -29,6 +30,9 @@ def metadata(path: Path) -> Metadata:
     names = []
     soname = interpreter = runpath = rpath = None
     with path.open("rb") as stream:
+        if stream.read(4) == _macho.MAGIC:
+            return Metadata(*_macho.dependencies(path), None, None)
+        stream.seek(0)
         elf = ELFFile(stream)
         for segment in elf.iter_segments():
             if segment["p_type"] == "PT_INTERP":
