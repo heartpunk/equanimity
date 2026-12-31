@@ -20,7 +20,11 @@
         aspectlib = pkgs.python312Packages.aspectlib;
       in {
         default = pkgs.mkShell {
-          packages = [ python pkgs.jdk21_headless pkgs.bazel_9 pkgs.ruff ];
+          packages = [
+            python pkgs.jdk21_headless pkgs.bazel_9 pkgs.ruff
+            (import (ifrl.outPath + "/nix/bazel-ci.nix") { inherit pkgs; })
+          ];
+          IFRL_CI_ROOT = ifrl.outPath;
           IFRL_ANGR_ENVIRONMENT = "${python}";
           PYTHONPATH = "${pkgs.python312.pkgs.makePythonPath [ aspectlib ]}:${ayxg}/python";
           EQUANIMITY_PYTHON = "${python}/bin/python3.12";
